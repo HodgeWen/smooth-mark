@@ -37,22 +37,28 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   let activeStart = 0
   /** 位于活跃尾块之前的链接引用定义。 */
   let prefixDefinitions: readonly LinkDefinition[] = []
+  /** 与 `prefixDefinitions` 平行，记录各定义归属已完成顶层块数。 */
+  let prefixDefinitionOwners: number[] = []
   let nextId = 0
 
   function parseTail(final: boolean, reopenClosed: boolean): void {
+    const base = frozenCount
     const tailStart = activeStart
     const result = parseBlocks(source.slice(tailStart), {
       closed: final,
       decodeEntity: options.decodeEntity,
       definitions: prefixDefinitions,
     })
+    const definitions = result.definitions
+    const definitionOwners = absoluteDefinitionOwners(result, base, prefixDefinitionOwners)
 
     if (result.nodes.length === 0) {
       // 活跃内容可能整体转化为链接定义等无节点文本，必须移除旧活跃节点。
       nodes = nodes.slice(0, frozenCount)
       nodeStarts = nodeStarts.slice(0, frozenCount)
       if (!final) return
-      prefixDefinitions = result.definitions
+      prefixDefinitions = definitions
+      prefixDefinitionOwners = definitionOwners
       frozenCount = nodes.length
       activeStart = source.length
       return
@@ -92,12 +98,15 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (final) {
       frozenCount = nodes.length
       activeStart = source.length
-      prefixDefinitions = result.definitions
+      prefixDefinitions = definitions
+      prefixDefinitionOwners = definitionOwners
       return
     }
 
+    const prefixCount = countDefinitionsBefore(definitionOwners, frozenCount)
+    prefixDefinitions = definitions.slice(0, prefixCount)
+    prefixDefinitionOwners = definitionOwners.slice(0, prefixCount)
     activeStart = tailStart + result.starts[freezeCount]
-    prefixDefinitions = extendPrefixDefinitions(prefixDefinitions, result, freezeCount)
   }
 
   function resetState(): void {
@@ -107,16 +116,10 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     nodeStarts = []
     activeStart = 0
     prefixDefinitions = []
+    prefixDefinitionOwners = []
     nextId = 0
     stats.reparsedNodeCount = 0
     stats.createdNodeCount = 0
-  }
-
-  /** 纯追加 update 的重算起点：末行未结束时需覆盖最后两个顶层块。 */
-  function updateBoundary(): number {
-    if (nodes.length === 0) return -1
-    if (nodes.length === 1 || source.endsWith('\n')) return nodes.length - 1
-    return nodes.length - 2
   }
 
   return {
@@ -136,32 +139,87 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       resetState()
     },
     update(fullText) {
-      // 纯追加或文本未变时从末尾稳定边界重算，复用其之前的闭合节点。
-      if (fullText.startsWith(source)) {
-        const boundary = updateBoundary()
-        const target = boundary < 0 ? 0 : Math.min(frozenCount, boundary)
-        frozenCount = target
-        activeStart = target < nodeStarts.length ? nodeStarts[target] : 0
-      } else {
-        resetState()
+      if (fullText === source) {
+        // 已完整解析过的相同文本无需任何变更。
+        if (activeStart === source.length && frozenCount === nodes.length) return
+        parseTail(true, true)
+        return
       }
+
+      // 公共前缀完全落在已闭合块内时直接快进；分叉点所在块及其之后全部重算。
+      let reuse = reusableNodeCount(commonPrefixLength(source, fullText))
+      // 无空行分隔时，后一块的首行可能仍并入前一块，需回退一个节点重算。
+      if (reuse > 0 && !hasBlankLineBefore(source, nodeStarts[reuse])) reuse--
+
+      frozenCount = reuse
+      activeStart = reuse === 0 ? 0 : nodeStarts[reuse]
+      // 分叉点之前的定义保留；起点归零时整段重扫，旧定义全部丢弃。
+      const prefixCount = reuse === 0 ? 0 : countDefinitionsBefore(prefixDefinitionOwners, reuse)
+      prefixDefinitions = prefixDefinitions.slice(0, prefixCount)
+      prefixDefinitionOwners = prefixDefinitionOwners.slice(0, prefixCount)
+
       source = fullText
       parseTail(true, true)
     },
   }
+
+  /** 公共前缀之后第一个被改写的顶层块数量。 */
+  function reusableNodeCount(prefixLength: number): number {
+    let count = 0
+    while (
+      count < frozenCount &&
+      count + 1 < nodeStarts.length &&
+      nodeStarts[count + 1] <= prefixLength
+    ) {
+      count++
+    }
+    return count
+  }
 }
 
-/** 把本次新登记且已落在活跃尾块之前的定义并入前缀。 */
-function extendPrefixDefinitions(
-  prefix: readonly LinkDefinition[],
-  result: BlockParseResult,
-  frozenBlocks: number,
-): LinkDefinition[] {
-  const definitions = prefix.slice()
-  for (let index = prefix.length; index < result.definitions.length; index++) {
-    if (result.definitionOwners[index] <= frozenBlocks) {
-      definitions.push(result.definitions[index])
-    }
+/** 两个字符串从头开始相同的最长长度。 */
+function commonPrefixLength(left: string, right: string): number {
+  const limit = Math.min(left.length, right.length)
+  let index = 0
+  while (index < limit && left.charCodeAt(index) === right.charCodeAt(index)) index++
+  return index
+}
+
+/** 指定行起点之前的一行是否为空行，即该边界不会被后续块并入。 */
+function hasBlankLineBefore(source: string, lineStart: number): boolean {
+  let end = lineStart
+  const last = source.charCodeAt(end - 1)
+  if (last === 10 || last === 13) end--
+  if (end > 0 && source.charCodeAt(end - 1) === 13) end--
+  let start = end
+  while (start > 0) {
+    const code = source.charCodeAt(start - 1)
+    if (code === 10 || code === 13) break
+    start--
   }
-  return definitions
+  for (let index = start; index < end; index++) {
+    const code = source.charCodeAt(index)
+    if (code !== 32 && code !== 9) return false
+  }
+  return true
+}
+
+/** 计算本次解析登记的定义在全部顶层块中的绝对归属序号。 */
+function absoluteDefinitionOwners(
+  result: BlockParseResult,
+  base: number,
+  previousOwners: readonly number[],
+): number[] {
+  const owners = previousOwners.slice()
+  for (let index = owners.length; index < result.definitions.length; index++) {
+    owners.push(base + result.definitionOwners[index])
+  }
+  return owners
+}
+
+/** 归属序号单调不减，截取分叉点之前的定义前缀。 */
+function countDefinitionsBefore(owners: readonly number[], limit: number): number {
+  let count = 0
+  while (count < owners.length && owners[count] <= limit) count++
+  return count
 }

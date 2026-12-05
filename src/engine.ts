@@ -1,21 +1,37 @@
 import { createStream, bindStreamStats } from './stream'
-import type { EngineOptions, MarkdownEngine, MarkdownNode, RenderContext } from './model'
+import type { EngineOptions, MarkdownEngine, MarkdownNode, RenderContext, TextNode } from './model'
+
+interface NodeCacheEntry<T> {
+  version: number
+  output: T[]
+}
 
 /**
  * 创建流式 Markdown 引擎。
  *
  * 流式调度由 `src/stream/` 承担：`write` 只重算活跃尾块，闭合块保持原引用；
- * 本层负责节点树到 `Renderer<T>` 的分发与兜底。
+ * 本层负责节点树到 `Renderer<T>` 的分发、缺失渲染器兜底与 `T` 产物缓存。
  */
 export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): MarkdownEngine<T> {
   const stream = createStream({ decodeEntity: options.decodeEntity })
+  const cacheEnabled = options.cache ?? true
+  const nodeCache = new Map<number, NodeCacheEntry<T>>()
+  let rootInput: readonly MarkdownNode[] | null = null
+  let rootOutput: T[] = []
 
   const context: RenderContext<T> = { render: renderNodes }
+
+  function resetCache(): void {
+    nodeCache.clear()
+    rootInput = null
+    rootOutput = []
+  }
 
   function renderNodes(list: readonly MarkdownNode[]): T[] {
     const result: T[] = []
     for (const node of list) {
-      for (const item of renderNode(node)) {
+      const items = renderNode(node)
+      for (const item of items) {
         result.push(item)
       }
     }
@@ -23,102 +39,85 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
   }
 
   function renderNode(node: MarkdownNode): T[] {
+    if (cacheEnabled) {
+      const hit = nodeCache.get(node.id)
+      if (hit !== undefined && hit.version === node.version) return hit.output
+    }
+    const output = dispatch(node)
+    if (cacheEnabled) nodeCache.set(node.id, { version: node.version, output })
+    return output
+  }
+
+  /** 优先使用类型渲染函数，其次 fallback，最后按子树或原始文本兜底。 */
+  function dispatch(node: MarkdownNode): T[] {
+    const specific = renderSpecific(node)
+    if (specific !== undefined) return specific
+    if (options.fallback !== undefined) return options.fallback(node, context)
+    return renderDefault(node)
+  }
+
+  function renderSpecific(node: MarkdownNode): T[] | undefined {
     switch (node.type) {
       case 'paragraph':
-        return (
-          options.renderer?.paragraph?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.paragraph?.(node, context)
       case 'emphasis':
-        return (
-          options.renderer?.emphasis?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.emphasis?.(node, context)
       case 'strong':
-        return (
-          options.renderer?.strong?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.strong?.(node, context)
       case 'link':
-        return (
-          options.renderer?.link?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.link?.(node, context)
       case 'image':
-        return (
-          options.renderer?.image?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.image?.(node, context)
       case 'autolink':
-        return (
-          options.renderer?.autolink?.(node, context) ??
-          options.fallback?.(node, context) ??
-          missingRenderer(node)
-        )
+        return options.renderer?.autolink?.(node, context)
       case 'heading':
-        return (
-          options.renderer?.heading?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.heading?.(node, context)
       case 'blockquote':
-        return (
-          options.renderer?.blockquote?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.blockquote?.(node, context)
       case 'list':
-        return (
-          options.renderer?.list?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.list?.(node, context)
       case 'listItem':
-        return (
-          options.renderer?.listItem?.(node, context) ??
-          options.fallback?.(node, context) ??
-          renderNodes(node.children)
-        )
+        return options.renderer?.listItem?.(node, context)
       case 'codeBlock':
-        return (
-          options.renderer?.codeBlock?.(node, context) ??
-          options.fallback?.(node, context) ??
-          missingRenderer(node)
-        )
+        return options.renderer?.codeBlock?.(node, context)
       case 'codeSpan':
-        return (
-          options.renderer?.codeSpan?.(node, context) ??
-          options.fallback?.(node, context) ??
-          missingRenderer(node)
-        )
+        return options.renderer?.codeSpan?.(node, context)
       case 'break':
-        return (
-          options.renderer?.break?.(node, context) ??
-          options.fallback?.(node, context) ??
-          missingRenderer(node)
-        )
+        return options.renderer?.break?.(node, context)
       case 'thematicBreak':
-        return (
-          options.renderer?.thematicBreak?.(node, context) ??
-          options.fallback?.(node, context) ??
-          missingRenderer(node)
-        )
+        return options.renderer?.thematicBreak?.(node, context)
       case 'text':
-        return (
-          options.renderer?.text?.(node, context) ??
-          options.fallback?.(node, context) ??
-          missingRenderer(node)
-        )
+        return options.renderer?.text?.(node, context)
     }
   }
 
-  function missingRenderer(node: MarkdownNode): never {
-    throw new Error(`No renderer or fallback for leaf node "${node.type}"`)
+  /** 缺失渲染函数：容器透传子结果，叶子把原始文本交给 text 渲染函数。 */
+  function renderDefault(node: MarkdownNode): T[] {
+    if ('children' in node) return renderNodes(node.children)
+    const value = leafText(node)
+    if (value === null) return []
+    const text = options.renderer?.text
+    if (text === undefined) {
+      throw new Error(
+        `No renderer or fallback for "${node.type}" and no text renderer for its text`,
+      )
+    }
+    const view: TextNode = {
+      id: node.id,
+      version: node.version,
+      closed: node.closed,
+      type: 'text',
+      value,
+    }
+    return text(view, context)
+  }
+
+  function renderRoot(): T[] {
+    if (!cacheEnabled) return renderNodes(stream.nodes)
+    if (rootInput === stream.nodes) return rootOutput
+    rootOutput = renderNodes(stream.nodes)
+    rootInput = stream.nodes
+    return rootOutput
   }
 
   const engine: MarkdownEngine<T> = {
@@ -133,16 +132,33 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
     },
     reset() {
       stream.reset()
+      resetCache()
     },
     update(fullText) {
       stream.update(fullText)
     },
     render() {
-      return renderNodes(stream.nodes)
+      return renderRoot()
     },
-    // 渲染产物缓存由 P7 接入，先固定公开契约。
-    invalidate() {},
+    invalidate() {
+      resetCache()
+    },
   }
   bindStreamStats(engine, stream.stats)
   return engine
+}
+
+/** 叶子节点可交给 text 渲染函数的原始文本。 */
+function leafText(node: MarkdownNode): string | null {
+  switch (node.type) {
+    case 'text':
+    case 'codeSpan':
+    case 'codeBlock':
+    case 'autolink':
+      return node.value
+    case 'break':
+      return '\n'
+    default:
+      return null
+  }
 }

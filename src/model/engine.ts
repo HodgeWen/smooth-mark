@@ -6,10 +6,12 @@ export type DecodeEntity = (name: string) => string | null
 
 /** 引擎创建选项。 */
 export interface EngineOptions<T> {
-  /** 按节点类型声明的渲染函数；未声明的类型走 fallback 或默认透传。 */
+  /** 按节点类型声明的渲染函数；未声明的类型走 fallback 或默认兜底。 */
   renderer?: Partial<Renderer<T>>
   /** 未命中渲染函数时的兜底渲染函数。 */
   fallback?: FallbackRenderer<T>
+  /** 是否按节点 `id` / `version` 缓存渲染产物；默认开启。 */
+  cache?: boolean
   /** 内置高频命名实体未命中时的外部解码钩子。 */
   decodeEntity?: DecodeEntity
 }
