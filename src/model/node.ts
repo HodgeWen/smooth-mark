@@ -26,6 +26,12 @@ export interface StrongNode extends NodeBase {
   children: InlineNode[]
 }
 
+/** 删除线行内节点（GFM `~~text~~`）。 */
+export interface StrikethroughNode extends NodeBase {
+  type: 'strikethrough'
+  children: InlineNode[]
+}
+
 /** 行内代码节点，value 为按 CommonMark 规则处理后、未做实体或转义解码的原文。 */
 export interface CodeSpanNode extends NodeBase {
   type: 'codeSpan'
@@ -92,6 +98,31 @@ export interface ThematicBreakNode extends NodeBase {
   type: 'thematicBreak'
 }
 
+/** 表格列对齐方式；null 表示默认对齐。 */
+export type TableAlignment = 'left' | 'center' | 'right'
+
+/** GFM 表格块，行节点按表头与正文顺序排列。 */
+export interface TableNode extends NodeBase {
+  type: 'table'
+  /** 按列顺序声明的对齐方式。 */
+  align: (TableAlignment | null)[]
+  children: TableRowNode[]
+}
+
+/** 表格行；表头行固定为第一行且 `header=true`。 */
+export interface TableRowNode extends NodeBase {
+  type: 'tableRow'
+  header: boolean
+  children: TableCellNode[]
+}
+
+/** 表格单元格，子节点为行内节点。 */
+export interface TableCellNode extends NodeBase {
+  type: 'tableCell'
+  align: TableAlignment | null
+  children: InlineNode[]
+}
+
 /** 引用块，子节点为任意块。 */
 export interface BlockquoteNode extends NodeBase {
   type: 'blockquote'
@@ -101,6 +132,8 @@ export interface BlockquoteNode extends NodeBase {
 /** 列表项，子节点为任意块。 */
 export interface ListItemNode extends NodeBase {
   type: 'listItem'
+  /** 任务列表状态；普通列表项为 null。 */
+  checked: boolean | null
   children: BlockNode[]
 }
 
@@ -124,14 +157,16 @@ export type BlockNode =
   | BlockquoteNode
   | ListNode
   | ListItemNode
+  | TableNode
 export type InlineNode =
   | TextNode
   | EmphasisNode
   | StrongNode
+  | StrikethroughNode
   | CodeSpanNode
   | BreakNode
   | LinkNode
   | ImageNode
   | AutolinkNode
-export type MarkdownNode = BlockNode | InlineNode
+export type MarkdownNode = BlockNode | TableRowNode | TableCellNode | InlineNode
 export type MarkdownNodeType = MarkdownNode['type']

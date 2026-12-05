@@ -122,8 +122,11 @@ function isInlineContainer(node: MarkdownNode): boolean {
     case 'heading':
     case 'emphasis':
     case 'strong':
+    case 'strikethrough':
     case 'link':
     case 'image':
+    case 'tableRow':
+    case 'tableCell':
       return true
     default:
       return false

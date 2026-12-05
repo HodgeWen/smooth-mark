@@ -1,4 +1,5 @@
 import type { CodeBlockNode, HeadingNode, ParagraphNode, ThematicBreakNode } from '../model'
+import { matchBlockExtension } from './extension'
 import { parseInline } from './inline'
 import type { LinkDefinition } from './link-definition'
 import {
@@ -56,6 +57,13 @@ export function parseParagraph(
     const contentStart = skipIndent(source, lineStart, lineEnd, 3)
 
     if (indent < 4) {
+      if (
+        state.context.extensions.length > 0 &&
+        matchBlockExtension(state, contentStart, lineEnd, nextStart) !== null
+      ) {
+        pushParagraph(state, text, true)
+        return lineStart
+      }
       const setextLevel = matchSetextUnderline(source, contentStart, lineEnd)
       if (setextLevel !== 0) {
         pushHeading(state, setextLevel, trimSpace(text), state.closed || lineBreak < source.length)

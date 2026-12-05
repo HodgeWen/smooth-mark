@@ -10,6 +10,7 @@ import type {
   TextNode,
 } from '../model'
 import { matchEntity } from './entity'
+import { matchInlineExtension } from './extension'
 import {
   findLinkLabelEnd,
   matchAutolink,
@@ -94,6 +95,16 @@ export function parseInline(
   }
 
   while (index < length) {
+    if (context.extensions.length > 0) {
+      const extension = matchInlineExtension(source, index, context, closed)
+      if (extension !== null) {
+        flushText()
+        nodes.push(extension.node)
+        index = extension.end
+        continue
+      }
+    }
+
     const code = source.charCodeAt(index)
     if (code === CHAR_BACKTICK) {
       const span = matchCodeSpan(source, index)

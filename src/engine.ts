@@ -13,7 +13,10 @@ interface NodeCacheEntry<T> {
  * 本层负责节点树到 `Renderer<T>` 的分发、缺失渲染器兜底与 `T` 产物缓存。
  */
 export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): MarkdownEngine<T> {
-  const stream = createStream({ decodeEntity: options.decodeEntity })
+  const stream = createStream({
+    decodeEntity: options.decodeEntity,
+    extensions: options.extensions,
+  })
   const cacheEnabled = options.cache ?? true
   const nodeCache = new Map<number, NodeCacheEntry<T>>()
   let rootInput: readonly MarkdownNode[] | null = null
@@ -64,6 +67,8 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
         return options.renderer?.emphasis?.(node, context)
       case 'strong':
         return options.renderer?.strong?.(node, context)
+      case 'strikethrough':
+        return options.renderer?.strikethrough?.(node, context)
       case 'link':
         return options.renderer?.link?.(node, context)
       case 'image':
@@ -86,6 +91,12 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
         return options.renderer?.break?.(node, context)
       case 'thematicBreak':
         return options.renderer?.thematicBreak?.(node, context)
+      case 'table':
+        return options.renderer?.table?.(node, context)
+      case 'tableRow':
+        return options.renderer?.tableRow?.(node, context)
+      case 'tableCell':
+        return options.renderer?.tableCell?.(node, context)
       case 'text':
         return options.renderer?.text?.(node, context)
     }

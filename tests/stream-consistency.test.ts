@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { createMarkdownEngine, type MarkdownNode } from '../src/index'
+import { createMarkdownEngine, gfm, type MarkdownNode } from '../src/index'
+
+const extensions = [gfm()]
 
 const documents = [
   [
@@ -61,6 +63,25 @@ const documents = [
     '',
     '[collapsed]: /c',
   ].join('\n'),
+  [
+    '| left | center | right |',
+    '| :--- | :---: | ---: |',
+    '| a ~~x~~ | `code` | [l](/u) |',
+    '| www.example.com | foo@example.com | https://example.com/a_(b). |',
+    '',
+    '| f\\|oo |',
+    '| --- |',
+    '| b `\\|` az |',
+    '',
+    'Bare www.google.com/search?q=commonmark&hl; and www.example.com/a]',
+    'a.b-c_d@a.b_ foo/bar@example.com foo@a_b.c.d.',
+    '',
+    '- [ ] todo',
+    '- [x] done',
+    '- normal',
+    '',
+    'Bare https://example.com/x, www.example.com and foo@example.com.',
+  ].join('\n'),
   '[only]: /url "final title"\n',
   '# CRLF\r\n\r\n- a\r\n- b\r\n\r\n> q\r\n',
   'par\n  - nested\n#h\n- \n',
@@ -91,13 +112,13 @@ describe('流式分片一致性', () => {
 })
 
 function oneShot(source: string): readonly MarkdownNode[] {
-  const engine = createMarkdownEngine()
+  const engine = createMarkdownEngine({ extensions })
   engine.update(source)
   return engine.nodes
 }
 
 function streamed(source: string, nextSize: () => number): readonly MarkdownNode[] {
-  const engine = createMarkdownEngine()
+  const engine = createMarkdownEngine({ extensions })
   let index = 0
   while (index < source.length) {
     const size = nextSize()

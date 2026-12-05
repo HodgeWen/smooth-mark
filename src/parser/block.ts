@@ -1,4 +1,6 @@
 import type { BlockNode, DecodeEntity } from '../model'
+import { matchBlockExtension } from './extension'
+import type { ParserExtension } from './extension'
 import type { LinkDefinition } from './link-definition'
 import { matchLinkDefinition } from './link-definition'
 import { parseBlockquote, parseList } from './container'
@@ -36,6 +38,8 @@ export interface BlockParseOptions {
   decodeEntity?: DecodeEntity
   /** 本次解析前已登记的前缀定义；同标签仍以先出现者为准。 */
   definitions?: readonly LinkDefinition[]
+  /** 已启用的可选语法扩展。 */
+  extensions?: readonly ParserExtension[]
 }
 
 export interface BlockParseResult {
@@ -55,7 +59,7 @@ export interface BlockParseResult {
  * 容器通过剥离前缀后递归复用扫描器完成嵌套。
  */
 export function parseBlocks(source: string, options: BlockParseOptions = {}): BlockParseResult {
-  const context = createContext(options.decodeEntity)
+  const context = createContext(options.decodeEntity, options.extensions)
   if (options.definitions) {
     for (const definition of options.definitions) {
       if (context.definitions.has(definition.label)) continue
@@ -171,6 +175,15 @@ function scanLevel(state: ScanState): void {
       start = parseList(state, start, listMarker, scanBlocks)
       markConsumedBlank(state)
       continue
+    }
+
+    if (state.context.extensions.length > 0) {
+      const extension = matchBlockExtension(state, contentStart, lineEnd, nextStart)
+      if (extension !== null) {
+        beginBlock(state, start)
+        start = extension.parse(state, contentStart, lineEnd, nextStart)
+        continue
+      }
     }
 
     if (source.charCodeAt(contentStart) === 91) {

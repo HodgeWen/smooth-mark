@@ -17,7 +17,12 @@ export type {
   MarkdownNodeType,
   NodeBase,
   ParagraphNode,
+  StrikethroughNode,
   StrongNode,
+  TableAlignment,
+  TableCellNode,
+  TableNode,
+  TableRowNode,
   TextNode,
   ThematicBreakNode,
 } from './node'

@@ -1,4 +1,5 @@
 import type { BlockNode, BlockquoteNode, ListItemNode, ListNode } from '../model'
+import { matchTaskList } from './extension'
 import {
   consumeIndent,
   extractContent,
@@ -46,6 +47,8 @@ interface CollectedItem {
   trailingBlank: boolean
   /** 是否因遇到后续行而确定结束（false 表示消费到文本末尾）。 */
   endedByLine: boolean
+  /** 任务列表状态；普通列表项为 null。 */
+  checked: boolean | null
 }
 
 /**
@@ -89,7 +92,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     if (state.lazyStarts?.has(lineStart) === true) {
       if (innerDirty) {
         inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
-        lazyOpen = hasOpenParagraph(scan, inner)
+        lazyOpen = hasOpenParagraph(state, scan, inner)
         innerDirty = false
       }
       if (!lazyOpen) {
@@ -130,7 +133,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
 
     if (innerDirty) {
       inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
-      lazyOpen = hasOpenParagraph(scan, inner)
+      lazyOpen = hasOpenParagraph(state, scan, inner)
       innerDirty = false
     }
     if (!lazyOpen || interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
@@ -196,6 +199,7 @@ export function parseList(
       version: 0,
       closed: state.closed || collected.endedByLine,
       type: 'listItem',
+      checked: collected.checked,
       children: [],
     }
     node.children.push(item)
@@ -247,13 +251,21 @@ function collectListItem(
   let lineBreak = findLineBreak(source, start)
   let lineEnd = lineContentEnd(source, lineBreak, start)
   let nextStart = nextLineStart(source, lineBreak)
-  const firstText = extractContent(
+  let firstText = extractContent(
     source,
     marker.contentStart,
     lineEnd,
     marker.contentColumn,
     marker.contentIndent,
   )
+  let checked: boolean | null = null
+  if (state.context.extensions.length > 0) {
+    const task = matchTaskList(state.context, firstText)
+    if (task !== null) {
+      checked = task.checked
+      firstText = task.content
+    }
+  }
   lines.push(firstText)
   lazyLines.push(state.lazyStarts?.has(start) === true)
   lineBases.push(firstBase)
@@ -278,6 +290,7 @@ function collectListItem(
     blankBeforeNext,
     trailingBlank: blankPending > 0,
     endedByLine,
+    checked,
   })
 
   // 空项目后若紧跟空行，项目立即结束；仅同类列表标记可继续该列表。
@@ -322,7 +335,7 @@ function collectListItem(
     if (isBlankLine(source, lineStart, lineEnd)) {
       if (blankPending === 0 && !blankInOpenBlock) {
         const inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
-        blankInOpenBlock = endsWithOpenFence(scan, inner)
+        blankInOpenBlock = endsWithOpenFence(state, scan, inner)
       }
       lines.push('')
       lazyLines.push(false)
@@ -339,7 +352,7 @@ function collectListItem(
     if (state.lazyStarts?.has(lineStart) === true) {
       if (
         blankPending === 0 &&
-        hasOpenParagraph(scan, buildSource(lines, lazyLines, lineBases, trailingBreak))
+        hasOpenParagraph(state, scan, buildSource(lines, lazyLines, lineBases, trailingBreak))
       ) {
         lines.push(source.slice(lineStart, lineEnd))
         lazyLines.push(true)
@@ -388,7 +401,11 @@ function collectListItem(
 
     if (blankPending === 0) {
       if (innerDirty) {
-        lazyOpen = hasOpenParagraph(scan, buildSource(lines, lazyLines, lineBases, trailingBreak))
+        lazyOpen = hasOpenParagraph(
+          state,
+          scan,
+          buildSource(lines, lazyLines, lineBases, trailingBreak),
+        )
         innerDirty = false
       }
       if (lazyOpen && !interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
@@ -432,9 +449,17 @@ function buildSource(
 }
 
 /** 判断当前内容最右侧的开放块是否为可被空行延续的未闭合围栏。 */
-function endsWithOpenFence(scan: ScanBlocks, inner: InnerSource): boolean {
+function endsWithOpenFence(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
-  scan(createContext(), inner.source, false, nodes, null, inner.lazyStarts, inner.lineBases)
+  scan(
+    createContext(state.context.decodeEntity, state.context.extensions),
+    inner.source,
+    false,
+    nodes,
+    null,
+    inner.lazyStarts,
+    inner.lineBases,
+  )
   return hasOpenFenceOutsideBlockquote(nodes)
 }
 
@@ -474,9 +499,17 @@ function interruptsLazyContinuation(
   return matchListMarker(source, contentStart, end, indent, baseColumn) !== null
 }
 
-function hasOpenParagraph(scan: ScanBlocks, inner: InnerSource): boolean {
+function hasOpenParagraph(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
-  scan(createContext(), inner.source, false, nodes, null, inner.lazyStarts, inner.lineBases)
+  scan(
+    createContext(state.context.decodeEntity, state.context.extensions),
+    inner.source,
+    false,
+    nodes,
+    null,
+    inner.lazyStarts,
+    inner.lineBases,
+  )
   return endsWithOpenParagraph(nodes)
 }
 

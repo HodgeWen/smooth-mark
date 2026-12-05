@@ -1,4 +1,6 @@
 export { createMarkdownEngine } from './engine'
+export { gfm } from './gfm'
+export type { ParserExtension } from './parser/extension'
 export type {
   AutolinkNode,
   BlockNode,
@@ -25,7 +27,12 @@ export type {
   RenderContext,
   RenderFunction,
   Renderer,
+  StrikethroughNode,
   StrongNode,
+  TableAlignment,
+  TableCellNode,
+  TableNode,
+  TableRowNode,
   TextNode,
   ThematicBreakNode,
 } from './model'

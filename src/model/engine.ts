@@ -1,3 +1,4 @@
+import type { ParserExtension } from '../parser/extension'
 import type { BlockNode } from './node'
 import type { FallbackRenderer, Renderer } from './renderer'
 
@@ -14,6 +15,8 @@ export interface EngineOptions<T> {
   cache?: boolean
   /** 内置高频命名实体未命中时的外部解码钩子。 */
   decodeEntity?: DecodeEntity
+  /** 已启用的可选语法扩展；基础语法默认不包含任何扩展。 */
+  extensions?: readonly ParserExtension[]
 }
 
 /** 流式 Markdown 引擎的公开契约。 */
