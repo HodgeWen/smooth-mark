@@ -5,6 +5,7 @@ export type {
   BreakNode,
   CodeBlockNode,
   CodeSpanNode,
+  ContainerNode,
   EmphasisNode,
   HeadingLevel,
   HeadingNode,

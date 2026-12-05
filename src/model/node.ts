@@ -153,6 +153,16 @@ export interface BlockquoteNode extends NodeBase {
   children: BlockNode[]
 }
 
+/** 自定义块级容器，子节点为任意块。 */
+export interface ContainerNode extends NodeBase {
+  type: 'container'
+  /** 经规则校验后的容器名称。 */
+  name: string
+  /** 名称之后提取的键值参数。 */
+  params: Record<string, string>
+  children: BlockNode[]
+}
+
 /** 列表项，子节点为任意块。 */
 export interface ListItemNode extends NodeBase {
   type: 'listItem'
@@ -181,6 +191,7 @@ export type BlockNode =
   | HtmlBlockNode
   | MathBlockNode
   | BlockquoteNode
+  | ContainerNode
   | ListNode
   | ListItemNode
   | TableNode

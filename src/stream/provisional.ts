@@ -32,8 +32,9 @@ function openListsOnSpine(node: BlockNode): void {
       return
     }
     case 'blockquote':
+    case 'container':
     case 'listItem': {
-      // 已闭合的引用不能再被后续分片扩展，其内部列表保持冻结。
+      // 已闭合的引用/容器不能再被后续分片扩展，其内部列表保持冻结。
       if (node.closed) return
       const last = node.children[node.children.length - 1]
       if (last) openListsOnSpine(last)
@@ -53,6 +54,7 @@ function openBlock(node: BlockNode): void {
       openInline(node.children)
       return
     case 'blockquote':
+    case 'container':
     case 'listItem':
       for (const child of lastTwo(node.children)) openBlock(child)
       return

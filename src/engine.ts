@@ -79,6 +79,8 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
         return options.renderer?.heading?.(node, context)
       case 'blockquote':
         return options.renderer?.blockquote?.(node, context)
+      case 'container':
+        return options.renderer?.container?.(node, context)
       case 'list':
         return options.renderer?.list?.(node, context)
       case 'listItem':

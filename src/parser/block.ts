@@ -94,6 +94,7 @@ function scanBlocks(
     source,
     closed,
     nodes,
+    scan: scanBlocks,
     loose,
     sawBlank: false,
     consumedBlank: false,

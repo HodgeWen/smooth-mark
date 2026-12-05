@@ -1,0 +1,290 @@
+import type { ContainerNode } from '../model'
+import type { BlockExtension, ParserExtension } from '../parser/extension'
+import {
+  findLineBreak,
+  isSpaceOrTab,
+  leadingIndent,
+  lineContentEnd,
+  nextLineStart,
+  skipIndent,
+  trimLineEnd,
+} from '../parser/line'
+import type { FenceOpening } from '../parser/marker'
+import { isFenceClosing, matchFenceOpening } from '../parser/marker'
+import type { ScanState } from '../parser/state'
+import { baseAt } from '../parser/state'
+
+/** 自定义块级容器规则。 */
+export interface ContainerRule {
+  /** 容器定界符，默认 `:::`。 */
+  delimiter?: string
+  /** 容器名称校验函数；返回 false 时该行按普通文本处理。 */
+  validateName?: (name: string) => boolean
+  /**
+   * 参数提取函数；入参为名称之后的空白分隔令牌，返回 null 时该行按普通文本处理。
+   *
+   * 默认解析 `key=value`，值可用单/双引号包裹以包含空白。
+   */
+  extractParams?: (tokens: readonly string[]) => Record<string, string> | null
+}
+
+interface ResolvedContainerRule {
+  delimiter: string
+  validateName: (name: string) => boolean
+  extractParams: (tokens: readonly string[]) => Record<string, string> | null
+}
+
+interface ContainerFence {
+  /** 定界符之后的载荷；null 表示不带载荷的闭合定界符行。 */
+  payload: string | null
+}
+
+interface ContainerOpening {
+  name: string
+  params: Record<string, string>
+}
+
+interface InnerBody {
+  source: string
+  lineBases: Map<number, number>
+}
+
+const CHAR_DOUBLE_QUOTE = 34
+const CHAR_SINGLE_QUOTE = 39
+
+const DEFAULT_DELIMITER = ':::'
+const DEFAULT_NAME = /^[A-Za-z][A-Za-z0-9._-]*$/
+const PARAM_KEY = /^[A-Za-z][A-Za-z0-9_-]*$/
+
+/**
+ * 创建自定义块级容器扩展。
+ *
+ * 默认语法为 `::: name key=value` 起始、单独一行 `:::` 闭合；容器可同名或异名嵌套，
+ * 未闭合时延续到输入结束。未开启该扩展时 `:::` 按普通段落文本处理。
+ */
+export function container(rule: ContainerRule = {}): ParserExtension {
+  const resolved: ResolvedContainerRule = {
+    delimiter:
+      rule.delimiter === undefined || rule.delimiter === '' ? DEFAULT_DELIMITER : rule.delimiter,
+    validateName: rule.validateName ?? ((name) => DEFAULT_NAME.test(name)),
+    extractParams: rule.extractParams ?? defaultExtractParams,
+  }
+  const block: BlockExtension = {
+    canStart(state, start, lineEnd) {
+      return matchOpening(state.source, start, lineEnd, resolved) !== null
+    },
+    parse(state, start, lineEnd, nextStart) {
+      return parseContainer(state, start, lineEnd, nextStart, resolved)
+    },
+  }
+  return { block }
+}
+
+function parseContainer(
+  state: ScanState,
+  start: number,
+  lineEnd: number,
+  nextStart: number,
+  rule: ResolvedContainerRule,
+): number {
+  const source = state.source
+  const opening = matchOpening(source, start, lineEnd, rule)
+  if (opening === null) return nextStart
+
+  const node: ContainerNode = {
+    id: state.context.nextId++,
+    version: 0,
+    closed: false,
+    type: 'container',
+    name: opening.name,
+    params: opening.params,
+    children: [],
+  }
+  state.nodes.push(node)
+
+  const lines: string[] = []
+  const bases: number[] = []
+  let trailingBreak = false
+  let lineStart = nextStart
+  let lineBreak = 0
+  let contentEnd = 0
+  let base = 0
+  let terminated = false
+  let depth = 0
+  let codeFence: FenceOpening | null = null
+  const pushLine = (): void => {
+    lines.push(source.slice(lineStart, contentEnd))
+    bases.push(base)
+    trailingBreak = lineBreak < source.length
+  }
+
+  while (lineStart < source.length) {
+    lineBreak = findLineBreak(source, lineStart)
+    contentEnd = lineContentEnd(source, lineBreak, lineStart)
+    const next = nextLineStart(source, lineBreak)
+    const lineClosed = state.closed || lineBreak < source.length
+    base = baseAt(state, lineStart)
+
+    if (codeFence !== null) {
+      if (isFenceClosing(source, lineStart, contentEnd, codeFence.marker, codeFence.size, base)) {
+        codeFence = null
+      }
+    } else {
+      const indent = leadingIndent(source, lineStart, contentEnd, base)
+      if (indent < 4) {
+        const contentStart = skipIndent(source, lineStart, contentEnd, 3)
+        const fenceOpening = matchFenceOpening(source, contentStart, contentEnd, indent)
+        if (fenceOpening !== null) {
+          codeFence = fenceOpening
+        } else {
+          const fence = matchContainerFence(source, contentStart, contentEnd, rule.delimiter)
+          if (fence !== null && fence.payload === null) {
+            if (!lineClosed) {
+              // 未换行的裸定界符仍可能被后续分片改写成开启行，暂按内容保留。
+              pushLine()
+              lineStart = next
+              continue
+            }
+            if (depth === 0) {
+              terminated = true
+              lineStart = next
+              break
+            }
+            depth--
+          } else if (
+            fence !== null &&
+            matchOpening(source, contentStart, contentEnd, rule) !== null
+          ) {
+            depth++
+          }
+        }
+      }
+    }
+
+    pushLine()
+    lineStart = next
+  }
+
+  const innerClosed = terminated || state.closed
+  const body = buildBody(lines, bases, trailingBreak)
+  scanBody(state, body, innerClosed, node)
+  node.closed = innerClosed
+  return lineStart
+}
+
+function scanBody(state: ScanState, body: InnerBody, closed: boolean, node: ContainerNode): void {
+  // 直接复用块扫描器递归解析容器内容；内部闭合同样沿共享对账逻辑冻结。
+  state.scan(state.context, body.source, closed, node.children, null, null, body.lineBases)
+}
+
+function buildBody(
+  lines: readonly string[],
+  bases: readonly number[],
+  trailingBreak: boolean,
+): InnerBody {
+  let source = ''
+  const lineBases = new Map<number, number>()
+  for (let index = 0; index < lines.length; index++) {
+    if (index > 0) source += '\n'
+    lineBases.set(source.length, bases[index] ?? 0)
+    source += lines[index]
+  }
+  if (trailingBreak || (lines.length > 0 && lines[lines.length - 1] === '')) {
+    source += '\n'
+  }
+  return { source, lineBases }
+}
+
+function matchOpening(
+  source: string,
+  start: number,
+  end: number,
+  rule: ResolvedContainerRule,
+): ContainerOpening | null {
+  const fence = matchContainerFence(source, start, end, rule.delimiter)
+  if (fence === null || fence.payload === null) return null
+
+  const tokens = tokenize(fence.payload)
+  if (tokens === null || tokens.length === 0) return null
+  const name = tokens[0]
+  if (!rule.validateName(name)) return null
+
+  const params = rule.extractParams(tokens.slice(1))
+  if (params === null) return null
+  return { name, params }
+}
+
+function matchContainerFence(
+  source: string,
+  start: number,
+  end: number,
+  delimiter: string,
+): ContainerFence | null {
+  if (!source.startsWith(delimiter, start)) return null
+  let index = start + delimiter.length
+  // 定界符后必须是空白或行尾，避免把更长标记或普通文本误判为容器。
+  if (index < end && !isSpaceOrTab(source.charCodeAt(index))) return null
+  while (index < end && isSpaceOrTab(source.charCodeAt(index))) index++
+  if (index >= end) return { payload: null }
+  return { payload: source.slice(index, trimLineEnd(source, index, end)) }
+}
+
+/** 按空白切分载荷，引号内的空白保留在同一个令牌中。 */
+function tokenize(payload: string): string[] | null {
+  const tokens: string[] = []
+  let current = ''
+  let quote = 0
+  for (let index = 0; index < payload.length; index++) {
+    const code = payload.charCodeAt(index)
+    if (quote !== 0) {
+      current += payload[index]
+      if (code === quote) quote = 0
+      continue
+    }
+    if (code === CHAR_DOUBLE_QUOTE || code === CHAR_SINGLE_QUOTE) {
+      quote = code
+      current += payload[index]
+      continue
+    }
+    if (isSpaceOrTab(code)) {
+      if (current !== '') {
+        tokens.push(current)
+        current = ''
+      }
+      continue
+    }
+    current += payload[index]
+  }
+  if (quote !== 0) return null
+  if (current !== '') tokens.push(current)
+  return tokens
+}
+
+function defaultExtractParams(tokens: readonly string[]): Record<string, string> | null {
+  const entries: [string, string][] = []
+  for (const token of tokens) {
+    const equals = token.indexOf('=')
+    if (equals <= 0) return null
+    const key = token.slice(0, equals)
+    if (!PARAM_KEY.test(key)) return null
+    const value = unquote(token.slice(equals + 1))
+    if (value === null) return null
+    entries.push([key, value])
+  }
+  return Object.fromEntries(entries)
+}
+
+/** 去掉成对包裹的引号；引号不配对时返回 null。 */
+function unquote(value: string): string | null {
+  if (value.length >= 2) {
+    const first = value.charCodeAt(0)
+    if (
+      (first === CHAR_DOUBLE_QUOTE || first === CHAR_SINGLE_QUOTE) &&
+      value.charCodeAt(value.length - 1) === first
+    ) {
+      return value.slice(1, -1)
+    }
+  }
+  if (value.indexOf('"') >= 0 || value.indexOf("'") >= 0) return null
+  return value
+}

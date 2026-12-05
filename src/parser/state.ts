@@ -23,12 +23,25 @@ export interface LooseTracker {
   loose: boolean
 }
 
+export type ScanBlocks = (
+  context: ParseContext,
+  source: string,
+  closed: boolean,
+  nodes: BlockNode[],
+  loose?: LooseTracker | null,
+  lazyStarts?: Set<number> | null,
+  lineBases?: Map<number, number> | null,
+  starts?: number[] | null,
+) => void
+
 /** 单层块扫描状态。 */
 export interface ScanState {
   context: ParseContext
   source: string
   closed: boolean
   nodes: BlockNode[]
+  /** 递归扫描入口，供块级扩展解析内部块。 */
+  scan: ScanBlocks
   loose: LooseTracker | null
   /** 已输出节点后是否又遇到空行，用于松列表判定。 */
   sawBlank: boolean
@@ -48,17 +61,6 @@ export interface ScanState {
 export function baseAt(state: ScanState, lineStart: number): number {
   return state.lineBases?.get(lineStart) ?? 0
 }
-
-export type ScanBlocks = (
-  context: ParseContext,
-  source: string,
-  closed: boolean,
-  nodes: BlockNode[],
-  loose?: LooseTracker | null,
-  lazyStarts?: Set<number> | null,
-  lineBases?: Map<number, number> | null,
-  starts?: number[] | null,
-) => void
 
 export function createContext(
   decodeEntity: DecodeEntity | null = null,
