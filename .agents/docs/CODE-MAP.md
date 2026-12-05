@@ -6,8 +6,8 @@
 smoth-mark/
 ├── src/              # 核心流式 Markdown 引擎源码
 │   ├── index.ts      # 公开 API 与类型统一导出入口
-│   ├── engine.ts     # 引擎生命周期、块级解析调度与渲染分发
-│   ├── stream/       # 流式调度、状态机与增量输入缓冲（规划）
+│   ├── engine.ts     # 引擎生命周期、流式调度接入与渲染分发
+│   ├── stream/       # 流式输入缓冲、增量推进与右脊柱冻结
 │   ├── parser/       # 行扫描、块级/容器与行内解析核心
 │   └── model/        # 输出数据结构与公开类型定义
 ├── tests/            # 单元测试与边界/一致性用例
@@ -20,11 +20,11 @@ smoth-mark/
 | 模块 | 路径 | 职责 | 主要入口 |
 | --- | --- | --- | --- |
 | public-api | `src/index.ts` | 对外暴露引擎入口、工厂与公开类型 | `src/index.ts` |
-| engine | `src/engine.ts` | 引擎生命周期、调用 parser 执行块级解析与 `Renderer<T>` 渲染分发 | `src/engine.ts` |
-| stream | `src/stream/` | 流式输入缓冲、增量推进与状态机调度（规划） | `src/stream/index.ts` |
+| engine | `src/engine.ts` | 引擎生命周期、调用 stream 执行增量解析与 `Renderer<T>` 渲染分发 | `src/engine.ts` |
+| stream | `src/stream/` | 流式输入缓冲、顶层块边界推进、活跃尾块重解析、右脊柱递归冻结与节点稳定 id/version/closed 维护 | `src/stream/index.ts` |
 | parser | `src/parser/` | 单遍行扫描、块级与容器解析（标题/段落/代码块/分隔线/引用/有序与无序列表）、惰性续行、松紧判定、链接引用定义收集与按标签索引，以及行内解析（强调/加粗定界符栈、行内代码、转义、硬/软换行、链接/图片、引用式链接、CommonMark 自动链接、命名与数字实体解码钩子） | `src/parser/index.ts` |
 | model | `src/model/` | 引擎输出数据结构与共享类型定义（块级与行内节点含链接/图片/自动链接、渲染器契约、实体解码钩子类型） | `src/model/index.ts` |
-| tests | `tests/` | 单元测试、流式分片边界与规范一致性测试 | `tests/` |
+| tests | `tests/` | 单元测试、流式分片一致性与闭合节点冻结测试 | `tests/` |
 | benchmarks | `benchmarks/` | 吞吐量、流式延迟与内存分配性能基准（规划） | `benchmarks/` |
 
 ## 依赖
@@ -32,19 +32,19 @@ smoth-mark/
 ```mermaid
 graph TD
   public-api --> engine
-  public-api --> stream
   public-api --> model
-  engine --> parser
+  engine --> stream
   engine --> model
   stream --> parser
   stream --> model
   parser --> model
   tests --> public-api
   tests --> parser
+  tests --> stream
   benchmarks --> public-api
 ```
 
 ## 关键路径
 
-- 已实现（P5 基础行内链接）：调用方经 `public-api` 创建引擎 → `engine` 用 `parser` 单遍扫描块结构（标题/段落/围栏与缩进代码块/分隔线/引用/有序与无序列表，并登记链接引用定义）→ 容器剥离前缀后递归扫描内部块 → 标题/段落文本交给单遍行内扫描器（强调/加粗定界符栈、行内代码、转义、硬/软换行、链接/图片、引用式链接、CommonMark 自动链接、实体解码）→ 产出 `model` 节点 → `Renderer<T>` 分发输出 `T[]`。
-- 流式解析路径（规划）：调用方经 `public-api` 推入文本分片 → `stream` 维护缓冲与增量状态 → `parser` 执行词法与语法解析 → 产出 `model` 定义的结构化输出交由外部渲染层消费。
+- 已实现（P6 流式引擎）：调用方经 `public-api` 创建引擎 → `engine` 把 `write` / `end` / `update` 交给 `stream` → `stream` 维护输入缓冲与顶层块边界，只从活跃尾块起点调用 `parser` 重解析；`parser` 单遍扫描块结构（标题/段落/围栏与缩进代码块/分隔线/引用/有序与无序列表，并登记链接引用定义）→ 容器剥离前缀后递归扫描内部块 → 标题/段落文本交给单遍行内扫描器（强调/加粗定界符栈、行内代码、转义、硬/软换行、链接/图片、引用式链接、CommonMark 自动链接、实体解码）→ `stream` 将新树与旧树逐层对齐，闭合节点保持原引用并只沿活跃右脊柱递增 `version` → `Renderer<T>` 分发输出 `T[]`。
+- 一次性路径：`update(fullText)` 在纯追加时从末尾稳定边界重算并闭合尾块，其余情况重置后以 `closed=true` 全量解析；完整公共前缀快进复用由 P7 接入。

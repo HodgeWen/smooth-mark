@@ -1,15 +1,14 @@
-import { parseBlocks } from './parser'
-import type { BlockNode, EngineOptions, MarkdownEngine, MarkdownNode, RenderContext } from './model'
+import { createStream, bindStreamStats } from './stream'
+import type { EngineOptions, MarkdownEngine, MarkdownNode, RenderContext } from './model'
 
 /**
  * 创建流式 Markdown 引擎。
  *
- * 当前接入一次性块级与容器解析；增量调度、行内解析与渲染缓存由后续阶段接入。
+ * 流式调度由 `src/stream/` 承担：`write` 只重算活跃尾块，闭合块保持原引用；
+ * 本层负责节点树到 `Renderer<T>` 的分发与兜底。
  */
 export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): MarkdownEngine<T> {
-  let source = ''
-  let nodes: BlockNode[] = []
-  let closed = true
+  const stream = createStream({ decodeEntity: options.decodeEntity })
 
   const context: RenderContext<T> = { render: renderNodes }
 
@@ -122,37 +121,28 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
     throw new Error(`No renderer or fallback for leaf node "${node.type}"`)
   }
 
-  function parse(): void {
-    nodes = parseBlocks(source, { closed, decodeEntity: options.decodeEntity }).nodes
-  }
-
-  return {
+  const engine: MarkdownEngine<T> = {
     get nodes() {
-      return nodes
+      return stream.nodes
     },
     write(chunk) {
-      source += chunk
-      closed = false
-      parse()
+      stream.write(chunk)
     },
     end() {
-      closed = true
-      parse()
+      stream.end()
     },
     reset() {
-      source = ''
-      nodes = []
-      closed = true
+      stream.reset()
     },
     update(fullText) {
-      source = fullText
-      closed = true
-      parse()
+      stream.update(fullText)
     },
     render() {
-      return renderNodes(nodes)
+      return renderNodes(stream.nodes)
     },
     // 渲染产物缓存由 P7 接入，先固定公开契约。
     invalidate() {},
   }
+  bindStreamStats(engine, stream.stats)
+  return engine
 }

@@ -34,12 +34,18 @@ export interface BlockParseOptions {
   closed?: boolean
   /** 内置命名实体未命中时的外部解码钩子。 */
   decodeEntity?: DecodeEntity
+  /** 本次解析前已登记的前缀定义；同标签仍以先出现者为准。 */
+  definitions?: readonly LinkDefinition[]
 }
 
 export interface BlockParseResult {
   nodes: BlockNode[]
   /** 按扫描顺序登记的链接引用定义，供行内阶段按当前位置取用。 */
   definitions: LinkDefinition[]
+  /** 与 `definitions` 平行，记录每条定义登记时已完成的顶层块数量。 */
+  definitionOwners: number[]
+  /** 顶层各块在输入中的起始偏移，与 `nodes` 一一对应。 */
+  starts: number[]
 }
 
 /**
@@ -50,9 +56,23 @@ export interface BlockParseResult {
  */
 export function parseBlocks(source: string, options: BlockParseOptions = {}): BlockParseResult {
   const context = createContext(options.decodeEntity)
+  if (options.definitions) {
+    for (const definition of options.definitions) {
+      if (context.definitions.has(definition.label)) continue
+      context.definitions.set(definition.label, definition)
+      context.definitionOrder.push(definition)
+      context.definitionOwners.push(0)
+    }
+  }
   const nodes: BlockNode[] = []
-  scanBlocks(context, source, options.closed ?? true, nodes)
-  return { nodes, definitions: [...context.definitions.values()] }
+  const starts: number[] = []
+  scanBlocks(context, source, options.closed ?? true, nodes, null, null, null, starts)
+  return {
+    nodes,
+    definitions: context.definitionOrder,
+    definitionOwners: context.definitionOwners,
+    starts,
+  }
 }
 
 function scanBlocks(
@@ -63,6 +83,7 @@ function scanBlocks(
   loose: ScanState['loose'] = null,
   lazyStarts: Set<number> | null = null,
   lineBases: Map<number, number> | null = null,
+  starts: number[] | null = null,
 ): void {
   const state: ScanState = {
     context,
@@ -74,6 +95,8 @@ function scanBlocks(
     consumedBlank: false,
     lineBases,
     lazyStarts,
+    root: starts !== null,
+    starts,
   }
   scanLevel(state)
 }
@@ -98,6 +121,7 @@ function scanLevel(state: ScanState): void {
 
     const indent = leadingIndent(source, start, lineEnd, baseAt(state, start))
     if (indent >= 4) {
+      beginBlock(state, start)
       start = parseIndentedCode(state, start)
       markConsumedBlank(state)
       continue
@@ -108,6 +132,7 @@ function scanLevel(state: ScanState): void {
     const lineClosed = state.closed || lineBreak < source.length
     const heading = matchAtxHeading(source, contentStart, lineEnd)
     if (heading) {
+      beginBlock(state, start)
       pushHeading(
         state,
         heading.level,
@@ -120,11 +145,13 @@ function scanLevel(state: ScanState): void {
 
     const fence = matchFenceOpening(source, contentStart, lineEnd, indent)
     if (fence) {
+      beginBlock(state, start)
       start = parseFencedCode(state, fence, nextStart)
       continue
     }
 
     if (isThematicBreak(source, contentStart, lineEnd)) {
+      beginBlock(state, start)
       pushThematicBreak(state, lineClosed)
       start = nextStart
       continue
@@ -133,12 +160,14 @@ function scanLevel(state: ScanState): void {
     if (
       matchBlockquoteMarker(source, contentStart, lineEnd, indent, baseAt(state, start)) !== null
     ) {
+      beginBlock(state, start)
       start = parseBlockquote(state, start, scanBlocks)
       continue
     }
 
     const listMarker = matchListMarker(source, contentStart, lineEnd, indent, baseAt(state, start))
     if (listMarker) {
+      beginBlock(state, start)
       start = parseList(state, start, listMarker, scanBlocks)
       markConsumedBlank(state)
       continue
@@ -147,14 +176,23 @@ function scanLevel(state: ScanState): void {
     if (source.charCodeAt(contentStart) === 91) {
       const match = matchLinkDefinition(source, contentStart, state.context.decodeEntity)
       if (match) {
+        if (state.root) state.context.definitionOwner = state.nodes.length
         registerDefinition(state, match.definition)
         start = match.nextStart
         continue
       }
     }
 
+    beginBlock(state, start)
     start = parseParagraph(state, start, lineEnd, nextStart)
   }
+}
+
+/** 根级记录顶层块起点，并标记块内定义的归属；嵌套扫描沿用外层归属。 */
+function beginBlock(state: ScanState, start: number): void {
+  if (!state.root || state.starts === null) return
+  state.context.definitionOwner = state.nodes.length + 1
+  state.starts.push(start)
 }
 
 /** 子块消费掉的尾部空行提升为父级的空行分隔信号。 */

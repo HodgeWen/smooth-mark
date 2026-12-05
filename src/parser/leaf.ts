@@ -222,4 +222,6 @@ export function pushThematicBreak(state: ScanState, closed: boolean): void {
 export function registerDefinition(state: ScanState, definition: LinkDefinition): void {
   if (state.context.definitions.has(definition.label)) return
   state.context.definitions.set(definition.label, definition)
+  state.context.definitionOrder.push(definition)
+  state.context.definitionOwners.push(state.context.definitionOwner)
 }
