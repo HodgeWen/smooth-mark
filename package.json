@@ -8,10 +8,31 @@
   ],
   "type": "module",
   "sideEffects": false,
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./full": {
+      "types": "./dist/full.d.ts",
+      "import": "./dist/full.js"
+    },
+    "./gfm": {
+      "types": "./dist/gfm/index.d.ts",
+      "import": "./dist/gfm/index.js"
+    },
+    "./math": {
+      "types": "./dist/math/index.d.ts",
+      "import": "./dist/math/index.js"
+    },
+    "./html": {
+      "types": "./dist/html/index.d.ts",
+      "import": "./dist/html/index.js"
+    },
+    "./container": {
+      "types": "./dist/container/index.d.ts",
+      "import": "./dist/container/index.js"
     }
   },
   "scripts": {
@@ -19,6 +40,7 @@
     "check": "vp check",
     "fmt": "vp fmt",
     "lint": "vp lint",
+    "size": "vp pack && node scripts/size.mjs",
     "test": "vp test"
   },
   "dependencies": {},

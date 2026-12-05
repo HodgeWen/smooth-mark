@@ -1,8 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
-  html,
-  math,
   type HtmlBlockNode,
   type HtmlInlineNode,
   type MarkdownNode,
@@ -10,6 +8,8 @@ import {
   type MathInlineNode,
   type Renderer,
 } from '../src/index'
+import { html } from '../src/html'
+import { math } from '../src/math'
 import { createContext, parseBlocks, parseInline } from '../src/parser'
 
 const extensions = [math(), html()]

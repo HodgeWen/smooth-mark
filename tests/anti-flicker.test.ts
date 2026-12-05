@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
-  gfm,
-  math,
   type BlockNode,
   type MarkdownNode,
   type MarkdownNodeType,
   type ParagraphNode,
 } from '../src/index'
+import { gfm } from '../src/gfm'
+import { math } from '../src/math'
 
 const extensions = [gfm(), math()]
 

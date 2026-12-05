@@ -11,6 +11,3 @@ import { htmlInline } from './inline'
 export function html(): ParserExtension {
   return { block: htmlBlock, inline: htmlInline }
 }
-
-export { htmlBlock } from './block'
-export { htmlInline } from './inline'

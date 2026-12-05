@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { createMarkdownEngine, gfm, type MarkdownNode } from '../src/index'
+import { createMarkdownEngine, type MarkdownNode } from '../src/index'
+import { gfm } from '../src/gfm'
 
 const extensions = [gfm()]
 

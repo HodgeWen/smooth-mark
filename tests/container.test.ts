@@ -1,11 +1,11 @@
 import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 import {
-  container,
   createMarkdownEngine,
   type ContainerNode,
   type MarkdownNode,
   type Renderer,
 } from '../src/index'
+import { container } from '../src/container'
 import { parseBlocks } from '../src/parser'
 import { readStreamStats } from '../src/stream'
 

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
-  gfm,
   type ListItemNode,
   type ListNode,
   type MarkdownNode,
@@ -9,6 +8,7 @@ import {
   type TableNode,
   type TableRowNode,
 } from '../src/index'
+import { gfm } from '../src/gfm'
 import { createContext, parseBlocks, parseInline } from '../src/parser'
 
 const extensions = [gfm()]

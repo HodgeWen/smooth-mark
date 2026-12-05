@@ -22,8 +22,3 @@ const gfmInline: InlineExtension = {
 export function gfm(): ParserExtension {
   return { block: tableBlock, inline: gfmInline, taskList }
 }
-
-export { autolink } from './autolink'
-export { strikethrough } from './strikethrough'
-export { tableBlock } from './table'
-export { taskList } from './task-list'

@@ -12,8 +12,9 @@
 - **运行与依赖边界**：单包纯 TypeScript 库；零运行时外部依赖、零平台 API 耦合，产出纯 ESM 与 `.d.ts`，通用于现代浏览器、Node 20+、Bun 与 Edge 运行时。
 - **渲染解耦边界**：引擎严格不提供内置渲染实现，不触碰 DOM 或任何 UI 框架 API；只负责流式解析与结构化数据产出，由调用方自行对接渲染层。
 - **输出数据模型**：流式块级/行内节点树；每个节点暴露稳定 `id`、单调 `version` 与 `closed` 状态，闭合后冻结，对外经 `MarkdownEngine.nodes` 与 `Renderer<T>` 消费。
-- **分层**：对外由 `src/index.ts` 统一暴露 API；内部分为 `src/stream/`（流式调度、增量缓冲与闭合冻结）→ `src/parser/`（词法与块级/行内解析核心及扩展挂载点）→ `src/model/`（输出数据结构与公开类型）。
-- **可选语法边界**：GFM、LaTeX 数学、原始 HTML 与自定义块级容器等扩展语法置于独立模块（当前为 `src/gfm/`、`src/math/`、`src/html/`、`src/container/`），通过 `src/parser/extension.ts` 的 `ParserExtension` 在块首与行内扫描挂载；基础解析器不静态依赖具体扩展实现，调用方显式传入 `extensions: [gfm(), math(), html(), container()]` 启用。
+- **分层**：对外由 `src/index.ts` 暴露基础引擎与公开类型；内部分为 `src/stream/`（流式调度、增量缓冲与闭合冻结）→ `src/parser/`（词法与块级/行内解析核心及扩展挂载点）→ `src/model/`（输出数据结构与公开类型）。
+- **可选语法边界**：GFM、LaTeX 数学、原始 HTML 与自定义块级容器等扩展语法置于独立子入口（`smoth-mark/gfm`、`smoth-mark/math`、`smoth-mark/html`、`smoth-mark/container`），通过 `src/parser/extension.ts` 的 `ParserExtension` 在块首与行内扫描挂载；基础入口 `src/index.ts` 不静态引入具体扩展实现，调用方按需显式传入 `extensions: [gfm(), math(), html(), container()]` 启用。`smoth-mark/full`（`src/full.ts`）聚合基础入口与全部可选语法，供全功能消费与体积测量。
+- **发布边界**：`package.json` 的 `exports` 暴露 `.`、`./full`、`./gfm`、`./math`、`./html`、`./container`，构建仅产出纯 ESM 与 `.d.ts`（多入口代码分割 + 压缩）；`scripts/size.mjs` 在构建后按依赖图统计基础与全功能产物 gzip，并断言基础产物不含可选语法实现。
 
 ### 技术栈
 

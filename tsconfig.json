@@ -6,8 +6,6 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true,
     "noEmit": true,
     "verbatimModuleSyntax": true,
     "isolatedModules": true,

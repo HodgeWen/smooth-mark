@@ -11,6 +11,3 @@ import { mathInline } from './inline'
 export function math(): ParserExtension {
   return { block: mathBlock, inline: mathInline }
 }
-
-export { mathBlock } from './block'
-export { mathInline } from './inline'
