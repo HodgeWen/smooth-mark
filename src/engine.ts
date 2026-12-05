@@ -4,7 +4,7 @@ import type { BlockNode, EngineOptions, MarkdownEngine, MarkdownNode, RenderCont
 /**
  * 创建流式 Markdown 引擎。
  *
- * P2 接入一次性根块扫描；增量调度、行内解析与渲染缓存由后续阶段接入。
+ * 当前接入一次性块级与容器解析；增量调度、行内解析与渲染缓存由后续阶段接入。
  */
 export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): MarkdownEngine<T> {
   let source = ''
@@ -34,6 +34,24 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
       case 'heading':
         return (
           options.renderer?.heading?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
+      case 'blockquote':
+        return (
+          options.renderer?.blockquote?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
+      case 'list':
+        return (
+          options.renderer?.list?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
+      case 'listItem':
+        return (
+          options.renderer?.listItem?.(node, context) ??
           options.fallback?.(node, context) ??
           renderNodes(node.children)
         )

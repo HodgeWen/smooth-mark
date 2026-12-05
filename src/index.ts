@@ -1,12 +1,15 @@
 export { createMarkdownEngine } from './engine'
 export type {
   BlockNode,
+  BlockquoteNode,
   CodeBlockNode,
   EngineOptions,
   FallbackRenderer,
   HeadingLevel,
   HeadingNode,
   InlineNode,
+  ListItemNode,
+  ListNode,
   MarkdownEngine,
   MarkdownNode,
   MarkdownNodeType,

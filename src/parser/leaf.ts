@@ -1,0 +1,247 @@
+import type {
+  CodeBlockNode,
+  HeadingNode,
+  ParagraphNode,
+  TextNode,
+  ThematicBreakNode,
+} from '../model'
+import type { LinkDefinition } from './link-definition'
+import {
+  consumeIndent,
+  findLineBreak,
+  isBlankLine,
+  leadingIndent,
+  lineContentEnd,
+  nextLineStart,
+  skipIndent,
+  skipWhitespace,
+  trimSpace,
+} from './line'
+import type { FenceOpening } from './marker'
+import {
+  isContainerInterrupt,
+  isFenceClosing,
+  isThematicBreak,
+  matchAtxHeading,
+  matchFenceOpening,
+  matchSetextUnderline,
+} from './marker'
+import type { ScanState } from './state'
+import { baseAt } from './state'
+
+/** 段落是流式的活跃叶，其行内容需由后续行扫描继续填充。 */
+export function parseParagraph(
+  state: ScanState,
+  start: number,
+  firstLineEnd: number,
+  firstNextStart: number,
+): number {
+  const source = state.source
+  let text = source.slice(skipWhitespace(source, start, firstLineEnd), firstLineEnd)
+  let lineStart = firstNextStart
+
+  while (lineStart < source.length) {
+    const lineBreak = findLineBreak(source, lineStart)
+    const lineEnd = lineContentEnd(source, lineBreak, lineStart)
+    const nextStart = nextLineStart(source, lineBreak)
+
+    if (isBlankLine(source, lineStart, lineEnd)) {
+      pushParagraph(state, text, true)
+      return lineStart
+    }
+
+    // 惰性续行按定义只能是段落文本，不能重新解释为任何新块或 Setext。
+    if (state.lazyStarts?.has(lineStart)) {
+      text += '\n' + source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
+      lineStart = nextStart
+      continue
+    }
+
+    const indent = leadingIndent(source, lineStart, lineEnd, baseAt(state, lineStart))
+    const contentStart = skipIndent(source, lineStart, lineEnd, 3)
+
+    if (indent < 4) {
+      const setextLevel = matchSetextUnderline(source, contentStart, lineEnd)
+      if (setextLevel !== 0) {
+        pushHeading(state, setextLevel, trimSpace(text), state.closed || lineBreak < source.length)
+        return nextStart
+      }
+      if (
+        matchAtxHeading(source, contentStart, lineEnd) ||
+        matchFenceOpening(source, contentStart, lineEnd, indent) ||
+        isThematicBreak(source, contentStart, lineEnd) ||
+        isContainerInterrupt(source, contentStart, lineEnd, indent, baseAt(state, lineStart))
+      ) {
+        pushParagraph(state, text, true)
+        return lineStart
+      }
+    }
+
+    text += '\n' + source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
+    lineStart = nextStart
+  }
+
+  pushParagraph(state, text, state.closed)
+  return source.length
+}
+
+export function parseFencedCode(state: ScanState, opening: FenceOpening, start: number): number {
+  const source = state.source
+  let value = ''
+  let lineStart = start
+  let closed = state.closed
+
+  while (lineStart < source.length) {
+    const lineBreak = findLineBreak(source, lineStart)
+    const lineEnd = lineContentEnd(source, lineBreak, lineStart)
+    const nextStart = nextLineStart(source, lineBreak)
+    if (
+      isFenceClosing(
+        source,
+        lineStart,
+        lineEnd,
+        opening.marker,
+        opening.size,
+        baseAt(state, lineStart),
+      )
+    ) {
+      closed = state.closed || lineBreak < source.length
+      lineStart = nextStart
+      break
+    }
+    const contentIndex =
+      opening.indent > 0
+        ? consumeIndent(source, lineStart, lineEnd, 0, opening.indent, baseAt(state, lineStart))
+        : null
+    if (contentIndex) {
+      const residual = contentIndex.column - opening.indent
+      value +=
+        (residual > 0 ? ' '.repeat(residual) : '') +
+        source.slice(contentIndex.start, lineEnd) +
+        '\n'
+    } else {
+      value += source.slice(lineStart, lineEnd) + '\n'
+    }
+    lineStart = nextStart
+  }
+
+  pushCodeBlock(state, value, opening.info, true, closed)
+  return lineStart
+}
+
+export function parseIndentedCode(state: ScanState, start: number): number {
+  const source = state.source
+  let value = ''
+  let pendingBlankLines = 0
+  let lineStart = start
+  let closed = state.closed
+
+  while (lineStart < source.length) {
+    const lineBreak = findLineBreak(source, lineStart)
+    const lineEnd = lineContentEnd(source, lineBreak, lineStart)
+    const nextStart = nextLineStart(source, lineBreak)
+
+    if (isBlankLine(source, lineStart, lineEnd)) {
+      pendingBlankLines++
+      lineStart = nextStart
+      continue
+    }
+    if (leadingIndent(source, lineStart, lineEnd, baseAt(state, lineStart)) < 4) {
+      closed = true
+      break
+    }
+
+    while (pendingBlankLines > 0) {
+      value += '\n'
+      pendingBlankLines--
+    }
+    const stripped = consumeIndent(source, lineStart, lineEnd, 0, 4, baseAt(state, lineStart))
+    const residual = stripped.column - 4
+    value +=
+      (residual > 0 ? ' '.repeat(residual) : '') + source.slice(stripped.start, lineEnd) + '\n'
+    lineStart = nextStart
+  }
+
+  if (pendingBlankLines > 0) state.consumedBlank = true
+  pushCodeBlock(state, value, '', false, closed)
+  return lineStart
+}
+
+export function pushHeading(
+  state: ScanState,
+  level: HeadingNode['level'],
+  value: string,
+  closed: boolean,
+): void {
+  const node: HeadingNode = {
+    id: state.context.nextId++,
+    version: 0,
+    closed,
+    type: 'heading',
+    level,
+    children: [],
+  }
+  if (value.length > 0) {
+    node.children.push(createTextNode(state, value, closed))
+  }
+  state.nodes.push(node)
+}
+
+export function pushParagraph(state: ScanState, value: string, closed: boolean): void {
+  const node: ParagraphNode = {
+    id: state.context.nextId++,
+    version: 0,
+    closed,
+    type: 'paragraph',
+    children: [],
+  }
+  if (value.length > 0) {
+    node.children.push(createTextNode(state, value, closed))
+  }
+  state.nodes.push(node)
+}
+
+export function pushCodeBlock(
+  state: ScanState,
+  value: string,
+  info: string,
+  fenced: boolean,
+  closed: boolean,
+): void {
+  const node: CodeBlockNode = {
+    id: state.context.nextId++,
+    version: 0,
+    closed,
+    type: 'codeBlock',
+    value,
+    info,
+    fenced,
+  }
+  state.nodes.push(node)
+}
+
+export function pushThematicBreak(state: ScanState, closed: boolean): void {
+  const node: ThematicBreakNode = {
+    id: state.context.nextId++,
+    version: 0,
+    closed,
+    type: 'thematicBreak',
+  }
+  state.nodes.push(node)
+}
+
+export function createTextNode(state: ScanState, value: string, closed: boolean): TextNode {
+  return {
+    id: state.context.nextId++,
+    version: 0,
+    closed,
+    type: 'text',
+    value,
+  }
+}
+
+export function registerDefinition(state: ScanState, definition: LinkDefinition): void {
+  if (state.context.labels.has(definition.label)) return
+  state.context.labels.add(definition.label)
+  state.context.definitions.push(definition)
+}

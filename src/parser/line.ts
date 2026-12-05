@@ -48,16 +48,20 @@ export function isBlankLine(source: string, start: number, end: number): boolean
   return true
 }
 
-/** 计算行首缩进列数，制表符按 4 列制表位展开。 */
-export function leadingIndent(source: string, start: number, end: number): number {
+/** 计算行首缩进列数，制表符按所在绝对列的 4 列制表位展开。 */
+export function leadingIndent(source: string, start: number, end: number, baseColumn = 0): number {
   let index = start
   let columns = 0
+  let current = baseColumn
   while (index < end) {
     const code = source.charCodeAt(index)
     if (code === CHAR_SPACE) {
       columns++
+      current++
     } else if (code === CHAR_TAB) {
-      columns += 4 - (columns & 3)
+      const width = 4 - (current & 3)
+      columns += width
+      current += width
     } else {
       break
     }
@@ -92,6 +96,83 @@ export function skipWhitespace(source: string, start: number, end: number): numb
   let index = start
   while (index < end && isSpaceOrTab(source.charCodeAt(index))) index++
   return index
+}
+
+/** 从 start 起按列消费空白后的位置与实际列。 */
+export interface ConsumedIndent {
+  /** 消费后的字符索引。 */
+  start: number
+  /** 消费后所在的相对列；制表符跨越目标列时会大于目标。 */
+  column: number
+}
+
+/** 按相对列消费空白，制表符按绝对列展开。 */
+export function consumeIndent(
+  source: string,
+  start: number,
+  end: number,
+  column: number,
+  columns: number,
+  baseColumn = 0,
+): ConsumedIndent {
+  let index = start
+  let current = baseColumn + column
+  let remaining = columns
+  while (index < end && remaining > 0) {
+    const code = source.charCodeAt(index)
+    if (code === CHAR_SPACE) {
+      current++
+      remaining--
+    } else if (code === CHAR_TAB) {
+      const width = 4 - (current & 3)
+      current += width
+      remaining -= width
+    } else {
+      break
+    }
+    index++
+  }
+  return { start: index, column: current - baseColumn }
+}
+
+/** 从 start 起消费全部空白后的位置与实际列。 */
+export function measureWhitespace(
+  source: string,
+  start: number,
+  end: number,
+  column: number,
+  baseColumn = 0,
+): ConsumedIndent {
+  let index = start
+  let current = baseColumn + column
+  while (index < end) {
+    const code = source.charCodeAt(index)
+    if (code === CHAR_SPACE) {
+      current++
+    } else if (code === CHAR_TAB) {
+      current += 4 - (current & 3)
+    } else {
+      break
+    }
+    index++
+  }
+  return { start: index, column: current - baseColumn }
+}
+
+/**
+ * 提取容器内容：把剥离后跨越边界的空白补成空格，其余字符原样保留。
+ * 内容中的制表符由递归扫描携带的绝对列基线继续展开。
+ */
+export function extractContent(
+  source: string,
+  start: number,
+  end: number,
+  actualColumn: number,
+  contentColumn: number,
+): string {
+  return actualColumn > contentColumn
+    ? ' '.repeat(actualColumn - contentColumn) + source.slice(start, end)
+    : source.slice(start, end)
 }
 
 /** 去掉行尾空格与制表符，返回新的结束位置。 */

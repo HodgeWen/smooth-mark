@@ -45,7 +45,38 @@ export interface ThematicBreakNode extends NodeBase {
   type: 'thematicBreak'
 }
 
-export type BlockNode = ParagraphNode | HeadingNode | CodeBlockNode | ThematicBreakNode
+/** 引用块，子节点为任意块。 */
+export interface BlockquoteNode extends NodeBase {
+  type: 'blockquote'
+  children: BlockNode[]
+}
+
+/** 列表项，子节点为任意块。 */
+export interface ListItemNode extends NodeBase {
+  type: 'listItem'
+  children: BlockNode[]
+}
+
+/** 有序或无序列表。 */
+export interface ListNode extends NodeBase {
+  type: 'list'
+  /** 是否为有序列表。 */
+  ordered: boolean
+  /** 有序列表的起始编号；无序列表固定为 1。 */
+  start: number
+  /** 列表是否紧凑：项目与项目内直接子块之间均无空行。 */
+  tight: boolean
+  children: ListItemNode[]
+}
+
+export type BlockNode =
+  | ParagraphNode
+  | HeadingNode
+  | CodeBlockNode
+  | ThematicBreakNode
+  | BlockquoteNode
+  | ListNode
+  | ListItemNode
 export type InlineNode = TextNode
 export type MarkdownNode = BlockNode | InlineNode
 export type MarkdownNodeType = MarkdownNode['type']

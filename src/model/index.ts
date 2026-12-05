@@ -1,9 +1,12 @@
 export type {
   BlockNode,
+  BlockquoteNode,
   CodeBlockNode,
   HeadingLevel,
   HeadingNode,
   InlineNode,
+  ListItemNode,
+  ListNode,
   MarkdownNode,
   MarkdownNodeType,
   NodeBase,
