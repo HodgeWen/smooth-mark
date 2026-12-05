@@ -1,4 +1,5 @@
 export type {
+  AutolinkNode,
   BlockNode,
   BlockquoteNode,
   BreakNode,
@@ -7,7 +8,9 @@ export type {
   EmphasisNode,
   HeadingLevel,
   HeadingNode,
+  ImageNode,
   InlineNode,
+  LinkNode,
   ListItemNode,
   ListNode,
   MarkdownNode,

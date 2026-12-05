@@ -43,6 +43,24 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
           options.fallback?.(node, context) ??
           renderNodes(node.children)
         )
+      case 'link':
+        return (
+          options.renderer?.link?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
+      case 'image':
+        return (
+          options.renderer?.image?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
+      case 'autolink':
+        return (
+          options.renderer?.autolink?.(node, context) ??
+          options.fallback?.(node, context) ??
+          missingRenderer(node)
+        )
       case 'heading':
         return (
           options.renderer?.heading?.(node, context) ??

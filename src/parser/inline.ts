@@ -1,27 +1,44 @@
 import type {
+  AutolinkNode,
   BreakNode,
   CodeSpanNode,
   EmphasisNode,
+  ImageNode,
   InlineNode,
+  LinkNode,
   StrongNode,
   TextNode,
 } from '../model'
 import { matchEntity } from './entity'
+import {
+  findLinkLabelEnd,
+  matchAutolink,
+  matchInlineLink,
+  matchReferenceLabel,
+} from './link-inline'
+import { normalizeLabel } from './link-definition'
 import type { ParseContext } from './state'
 
 export interface InlineParseOptions {
   /** 所属块是否已闭合；未闭合块的行内节点同样保持 `closed=false`。 */
   closed?: boolean
+  /** 是否修剪块尾源码字面空白；解析链接/图片标签内容时关闭。 */
+  trimTrailingWhitespace?: boolean
 }
 
 const CHAR_TAB = 9
 const CHAR_LF = 10
 const CHAR_SPACE = 32
 const CHAR_AMPERSAND = 38
+const CHAR_EXCLAMATION = 33
 const CHAR_ASTERISK = 42
 const CHAR_BACKSLASH = 92
 const CHAR_BACKTICK = 96
 const CHAR_UNDERSCORE = 95
+const CHAR_OPEN_BRACKET = 91
+const CHAR_OPEN_PAREN = 40
+const CHAR_LT = 60
+const MAX_LABEL_LENGTH = 999
 
 /** 非 ASCII 字符的空白/标点判定；定界符边界才会走到这里。 */
 const UNICODE_WHITESPACE = /^\s$/u
@@ -52,7 +69,7 @@ interface CodeSpanBounds {
  * 单遍扫描块内原始文本，产出合并后的行内节点。
  *
  * 强调采用 CommonMark 定界符栈与左右侧判定；未匹配的定界符按字面文本保留。
- * 引用定义从 `context.definitions` 取用，供后续链接阶段使用。
+ * 链接解析从 `context.definitions` 取当前已登记的引用定义。
  */
 export function parseInline(
   source: string,
@@ -60,6 +77,7 @@ export function parseInline(
   options: InlineParseOptions = {},
 ): InlineNode[] {
   const closed = options.closed ?? true
+  const trimTrailing = options.trimTrailingWhitespace ?? true
   const nodes: InlineNode[] = []
   const length = source.length
   let buffer = ''
@@ -89,6 +107,52 @@ export function parseInline(
       flushText()
       nodes.push(createCodeSpanNode(context, codeSpanValue(source, span), closed))
       index = span.end
+      continue
+    }
+
+    if (code === CHAR_OPEN_BRACKET) {
+      const link = parseLinkOrImage(source, index, context, closed, false)
+      if (link !== null) {
+        flushText()
+        nodes.push(link.node)
+        index = link.end
+        continue
+      }
+      buffer += '['
+      trailingLiteralWhitespace = 0
+      index++
+      continue
+    }
+
+    if (
+      code === CHAR_EXCLAMATION &&
+      index + 1 < length &&
+      source.charCodeAt(index + 1) === CHAR_OPEN_BRACKET
+    ) {
+      const image = parseLinkOrImage(source, index + 1, context, closed, true)
+      if (image !== null) {
+        flushText()
+        nodes.push(image.node)
+        index = image.end
+        continue
+      }
+      buffer += '!['
+      trailingLiteralWhitespace = 0
+      index += 2
+      continue
+    }
+
+    if (code === CHAR_LT) {
+      const autolink = matchAutolink(source, index)
+      if (autolink !== null) {
+        flushText()
+        nodes.push(createAutolinkNode(context, autolink.destination, autolink.value, closed))
+        index = autolink.end
+        continue
+      }
+      buffer += '<'
+      trailingLiteralWhitespace = 0
+      index++
       continue
     }
 
@@ -164,7 +228,7 @@ export function parseInline(
     index++
   }
 
-  if (trailingLiteralWhitespace > 0) {
+  if (trimTrailing && trailingLiteralWhitespace > 0) {
     buffer = buffer.slice(0, buffer.length - trailingLiteralWhitespace)
   }
   flushText()
@@ -439,4 +503,95 @@ function createCodeSpanNode(context: ParseContext, value: string, closed: boolea
 
 function createBreakNode(context: ParseContext, closed: boolean): BreakNode {
   return { id: context.nextId++, version: 0, closed, type: 'break' }
+}
+
+interface ParsedLinkNode {
+  node: LinkNode | ImageNode
+  /** 整个链接/图片构造之后的位置。 */
+  end: number
+}
+
+/**
+ * 解析 `[text](...)`、`[text][label]`（含折叠/快捷引用）或 `![...]`。
+ *
+ * 引用只查当前已登记的标签；链接文本内出现嵌套链接时整体放弃外层链接。
+ */
+function parseLinkOrImage(
+  source: string,
+  bracketIndex: number,
+  context: ParseContext,
+  closed: boolean,
+  image: boolean,
+): ParsedLinkNode | null {
+  const labelEnd = findLinkLabelEnd(source, bracketIndex)
+  if (labelEnd < 0) return null
+  const textSource = source.slice(bracketIndex + 1, labelEnd)
+  const after = labelEnd + 1
+  let destination = ''
+  let title: string | null = null
+  let end = -1
+
+  if (source.charCodeAt(after) === CHAR_OPEN_PAREN) {
+    const inline = matchInlineLink(source, after, context.decodeEntity)
+    if (inline !== null) {
+      destination = inline.destination
+      title = inline.title
+      end = inline.end
+    }
+  }
+
+  if (end < 0 && source.charCodeAt(after) === CHAR_OPEN_BRACKET) {
+    const reference = matchReferenceLabel(source, after)
+    if (reference !== null) {
+      const definition = lookupDefinition(
+        context,
+        reference.raw.length === 0 ? textSource : reference.raw,
+      )
+      if (definition === null) return null
+      destination = definition.destination
+      title = definition.title
+      end = reference.end
+    }
+  }
+
+  if (end < 0) {
+    const definition = lookupDefinition(context, textSource)
+    if (definition === null) return null
+    destination = definition.destination
+    title = definition.title
+    end = after
+  }
+
+  const id = context.nextId++
+  const children = parseInline(textSource, context, { closed, trimTrailingWhitespace: false })
+  if (!image && containsNestedLink(children)) return null
+  const node: LinkNode | ImageNode = image
+    ? { id, version: 0, closed, type: 'image', destination, title, children }
+    : { id, version: 0, closed, type: 'link', destination, title, children }
+  return { node, end }
+}
+
+function lookupDefinition(context: ParseContext, rawLabel: string) {
+  if (rawLabel.length === 0 || rawLabel.length > MAX_LABEL_LENGTH) return null
+  return context.definitions.get(normalizeLabel(rawLabel)) ?? null
+}
+
+/** 链接文本内不得再出现行内链接（包括图片 alt 中的链接）。 */
+function containsNestedLink(nodes: InlineNode[]): boolean {
+  for (const node of nodes) {
+    if (node.type === 'link') return true
+    if (node.type === 'emphasis' || node.type === 'strong' || node.type === 'image') {
+      if (containsNestedLink(node.children)) return true
+    }
+  }
+  return false
+}
+
+function createAutolinkNode(
+  context: ParseContext,
+  destination: string,
+  value: string,
+  closed: boolean,
+): AutolinkNode {
+  return { id: context.nextId++, version: 0, closed, type: 'autolink', destination, value }
 }

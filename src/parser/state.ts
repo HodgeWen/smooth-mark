@@ -4,8 +4,8 @@ import type { LinkDefinition } from './link-definition'
 /** 跨递归层级共享的解析状态。 */
 export interface ParseContext {
   nextId: number
-  definitions: LinkDefinition[]
-  labels: Set<string>
+  /** 已登记的链接引用定义，按标签索引；同标签保留首次定义。 */
+  definitions: Map<string, LinkDefinition>
   decodeEntity: DecodeEntity | null
 }
 
@@ -47,5 +47,5 @@ export type ScanBlocks = (
 ) => void
 
 export function createContext(decodeEntity: DecodeEntity | null = null): ParseContext {
-  return { nextId: 0, definitions: [], labels: new Set(), decodeEntity }
+  return { nextId: 0, definitions: new Map(), decodeEntity }
 }

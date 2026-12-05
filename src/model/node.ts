@@ -37,6 +37,30 @@ export interface BreakNode extends NodeBase {
   type: 'break'
 }
 
+/** 行内链接；`children` 为链接文本的行内结构。 */
+export interface LinkNode extends NodeBase {
+  type: 'link'
+  destination: string
+  title: string | null
+  children: InlineNode[]
+}
+
+/** 行内图片；`children` 为 alt 文本的行内结构。 */
+export interface ImageNode extends NodeBase {
+  type: 'image'
+  destination: string
+  title: string | null
+  children: InlineNode[]
+}
+
+/** CommonMark 自动链接；`value` 为 `<...>` 内的展示文本。 */
+export interface AutolinkNode extends NodeBase {
+  type: 'autolink'
+  /** URI 自动链接为目标本身，邮箱自动链接为 `mailto:` 前缀形式。 */
+  destination: string
+  value: string
+}
+
 /** 段落块，子节点为行内节点。 */
 export interface ParagraphNode extends NodeBase {
   type: 'paragraph'
@@ -100,6 +124,14 @@ export type BlockNode =
   | BlockquoteNode
   | ListNode
   | ListItemNode
-export type InlineNode = TextNode | EmphasisNode | StrongNode | CodeSpanNode | BreakNode
+export type InlineNode =
+  | TextNode
+  | EmphasisNode
+  | StrongNode
+  | CodeSpanNode
+  | BreakNode
+  | LinkNode
+  | ImageNode
+  | AutolinkNode
 export type MarkdownNode = BlockNode | InlineNode
 export type MarkdownNodeType = MarkdownNode['type']

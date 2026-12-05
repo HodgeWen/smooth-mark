@@ -1,17 +1,19 @@
+import type { DecodeEntity } from '../model'
+import { decodeEscapesAndEntities } from './escape'
 import {
   findLineBreak,
   isBlankLine,
   isSpaceOrTab,
-  leadingIndent,
   lineContentEnd,
   nextLineStart,
   nextLineStartFromContentEnd,
   skipIndent,
+  skipWhitespace,
 } from './line'
 
 /** 已登记的链接引用定义。 */
 export interface LinkDefinition {
-  /** 规范化后的标签：折叠空白并转为小写。 */
+  /** 规范化后的标签：Unicode case fold 并折叠空白。 */
   label: string
   destination: string
   title: string | null
@@ -46,15 +48,15 @@ const CHAR_CLOSE_PAREN = 41
 const MAX_LABEL_LENGTH = 999
 
 /**
- * 尝试从一行块起点解析链接引用定义。
+ * 从块起点尝试解析链接引用定义。
  *
- * `start` 已越过不超过 3 列的块缩进；定义最多跨三行
- * （标签行、目标行、标题行），标题本身允许继续换行。
+ * `start` 已越过不超过 3 列的块缩进；标签允许跨行，
+ * 目标与标题可紧随冒号或另起一行，续行缩进不受块缩进限制。
  */
 export function matchLinkDefinition(
   source: string,
   start: number,
-  firstLineEnd: number,
+  decodeEntity: DecodeEntity | null = null,
 ): LinkDefinitionMatch | null {
   if (source.charCodeAt(start) !== CHAR_OPEN_BRACKET) return null
 
@@ -62,45 +64,57 @@ export function matchLinkDefinition(
   const labelStart = index
   let labelEnd = -1
   let escaped = false
-  while (index < firstLineEnd) {
+  let hasContent = false
+  while (index < source.length) {
     const code = source.charCodeAt(index)
     if (escaped) {
       escaped = false
+      if (!isLabelWhitespace(code)) hasContent = true
       index++
       continue
     }
     if (code === CHAR_BACKSLASH) {
       escaped = true
+      hasContent = true
       index++
       continue
     }
+    if (code === CHAR_OPEN_BRACKET) return null
     if (code === CHAR_CLOSE_BRACKET) {
       labelEnd = index
-      index++
       break
     }
-    if (code === CHAR_OPEN_BRACKET) return null
+    if (isLabelWhitespace(code)) {
+      if (
+        (code === CHAR_LF || (code === CHAR_CR && source.charCodeAt(index + 1) !== CHAR_LF)) &&
+        followingLineIsBlank(source, index)
+      ) {
+        return null
+      }
+    } else {
+      hasContent = true
+    }
     index++
   }
-  if (labelEnd < 0) return null
-  const labelLength = labelEnd - labelStart
-  if (labelLength === 0 || labelLength > MAX_LABEL_LENGTH) return null
-  if (source.charCodeAt(index) !== CHAR_COLON) return null
-  index++
-  while (index < firstLineEnd && isSpaceOrTab(source.charCodeAt(index))) index++
+  if (labelEnd < 0 || !hasContent) return null
+  if (labelEnd - labelStart > MAX_LABEL_LENGTH) return null
+  if (source.charCodeAt(labelEnd + 1) !== CHAR_COLON) return null
 
-  let lineEnd = firstLineEnd
-  let lineAfter = nextLineStartFromContentEnd(source, lineEnd)
+  index = labelEnd + 2
+  const colonBreak = findLineBreak(source, index)
+  let contentEnd = lineContentEnd(source, colonBreak, index)
+  let lineAfter = nextLineStart(source, colonBreak)
 
-  // 目标可以换到下一行，但中间不能有空行。
-  if (index === lineEnd) {
-    if (lineAfter === lineEnd) return null
+  while (index < contentEnd && isSpaceOrTab(source.charCodeAt(index))) index++
+
+  // 目标可以换到下一行，但中间不能有空行；续行可任意缩进。
+  if (index === contentEnd) {
+    if (lineAfter >= source.length) return null
     const nextBreak = findLineBreak(source, lineAfter)
     const nextEnd = lineContentEnd(source, nextBreak, lineAfter)
     if (isBlankLine(source, lineAfter, nextEnd)) return null
-    if (leadingIndent(source, lineAfter, nextEnd) >= 4) return null
-    index = skipIndent(source, lineAfter, nextEnd, 3)
-    lineEnd = nextEnd
+    index = skipWhitespace(source, lineAfter, nextEnd)
+    contentEnd = nextEnd
     lineAfter = nextLineStart(source, nextBreak)
   }
 
@@ -109,7 +123,7 @@ export function matchLinkDefinition(
     const destinationStart = ++index
     let closed = false
     let destinationEscaped = false
-    while (index < lineEnd) {
+    while (index < contentEnd) {
       const code = source.charCodeAt(index)
       if (destinationEscaped) {
         destinationEscaped = false
@@ -129,53 +143,62 @@ export function matchLinkDefinition(
       index++
     }
     if (!closed) return null
-    destination = unescapeBackslashes(source.slice(destinationStart, index))
+    destination = decodeEscapesAndEntities(source.slice(destinationStart, index), decodeEntity)
     index++
   } else {
     const destinationStart = index
-    while (index < lineEnd) {
+    let depth = 0
+    while (index < contentEnd) {
       const code = source.charCodeAt(index)
-      if (isSpaceOrTab(code)) break
-      if (code < 32) return null
-      if (code === CHAR_BACKSLASH && index + 1 < lineEnd) {
+      if (isSpaceOrTab(code) || code < 32 || code === 127) break
+      if (
+        code === CHAR_BACKSLASH &&
+        index + 1 < contentEnd &&
+        isAsciiPunctuation(source.charCodeAt(index + 1))
+      ) {
         index += 2
         continue
       }
+      if (code === CHAR_OPEN_PAREN) {
+        depth++
+      } else if (code === CHAR_CLOSE_PAREN) {
+        if (depth === 0) return null
+        depth--
+      }
       index++
     }
-    if (index === destinationStart) return null
-    destination = unescapeBackslashes(source.slice(destinationStart, index))
+    if (index === destinationStart || depth !== 0) return null
+    destination = decodeEscapesAndEntities(source.slice(destinationStart, index), decodeEntity)
   }
 
-  while (index < lineEnd && isSpaceOrTab(source.charCodeAt(index))) index++
+  const afterDestination = index
+  while (index < contentEnd && isSpaceOrTab(source.charCodeAt(index))) index++
 
   let title: string | null = null
-  if (index < lineEnd) {
+  if (index < contentEnd) {
     const code = source.charCodeAt(index)
     if (code !== CHAR_DOUBLE_QUOTE && code !== CHAR_SINGLE_QUOTE && code !== CHAR_OPEN_PAREN) {
       return null
     }
-    const parsed = parseTitle(source, index, lineEnd)
+    if (index === afterDestination) return null
+    const parsed = parseTitle(source, index, contentEnd, decodeEntity)
     if (!parsed) return null
     title = parsed.value
-    lineEnd = parsed.lineEnd
-    lineAfter = nextLineStartFromContentEnd(source, lineEnd)
-  } else if (lineAfter > lineEnd) {
+    contentEnd = parsed.lineEnd
+    lineAfter = nextLineStartFromContentEnd(source, contentEnd)
+  } else if (lineAfter > contentEnd) {
     // 标题可选择另起一行；解析失败时定义在目标行结束。
     const nextBreak = findLineBreak(source, lineAfter)
     const nextEnd = lineContentEnd(source, nextBreak, lineAfter)
     if (!isBlankLine(source, lineAfter, nextEnd)) {
-      const indent = leadingIndent(source, lineAfter, nextEnd)
-      if (indent < 4) {
-        const titleStart = skipIndent(source, lineAfter, nextEnd, 3)
-        const code = source.charCodeAt(titleStart)
-        if (code === CHAR_DOUBLE_QUOTE || code === CHAR_SINGLE_QUOTE || code === CHAR_OPEN_PAREN) {
-          const parsed = parseTitle(source, titleStart, nextEnd)
-          if (parsed) {
-            title = parsed.value
-            lineEnd = parsed.lineEnd
-            lineAfter = nextLineStartFromContentEnd(source, lineEnd)
-          }
+      const titleStart = skipWhitespace(source, lineAfter, nextEnd)
+      const code = source.charCodeAt(titleStart)
+      if (code === CHAR_DOUBLE_QUOTE || code === CHAR_SINGLE_QUOTE || code === CHAR_OPEN_PAREN) {
+        const parsed = parseTitle(source, titleStart, nextEnd, decodeEntity)
+        if (parsed) {
+          title = parsed.value
+          contentEnd = parsed.lineEnd
+          lineAfter = nextLineStartFromContentEnd(source, contentEnd)
         }
       }
     }
@@ -191,7 +214,28 @@ export function matchLinkDefinition(
   }
 }
 
-function parseTitle(source: string, start: number, lineEnd: number): ParsedTitle | null {
+/** 当前行结束位置之后的一行是否为空行；用于拒绝跨空行的标签。 */
+function followingLineIsBlank(source: string, lineEnding: number): boolean {
+  let index = lineEnding + 1
+  if (source.charCodeAt(lineEnding) === CHAR_CR && source.charCodeAt(index) === CHAR_LF) index++
+  while (index < source.length && isSpaceOrTab(source.charCodeAt(index))) index++
+  return (
+    index >= source.length ||
+    source.charCodeAt(index) === CHAR_LF ||
+    source.charCodeAt(index) === CHAR_CR
+  )
+}
+
+function isLabelWhitespace(code: number): boolean {
+  return code === CHAR_SPACE || code === CHAR_TAB || code === CHAR_LF || code === CHAR_CR
+}
+
+function parseTitle(
+  source: string,
+  start: number,
+  lineEnd: number,
+  decodeEntity: DecodeEntity | null,
+): ParsedTitle | null {
   const opener = source.charCodeAt(start)
   const closer = opener === CHAR_OPEN_PAREN ? CHAR_CLOSE_PAREN : opener
   let segmentStart = start + 1
@@ -218,7 +262,11 @@ function parseTitle(source: string, start: number, lineEnd: number): ParsedTitle
         let after = index + 1
         while (after < currentEnd && isSpaceOrTab(source.charCodeAt(after))) after++
         if (after < currentEnd) return null
-        return { value: unescapeBackslashes(value), end: index + 1, lineEnd: currentEnd }
+        return {
+          value: decodeEscapesAndEntities(value, decodeEntity),
+          end: index + 1,
+          lineEnd: currentEnd,
+        }
       }
       index++
     }
@@ -235,55 +283,35 @@ function parseTitle(source: string, start: number, lineEnd: number): ParsedTitle
   }
 }
 
-function normalizeLabel(value: string): string {
+export function normalizeLabel(value: string): string {
   let result = ''
   let pendingSpace = false
   let index = 0
   while (index < value.length) {
-    let code = value.charCodeAt(index)
+    const code = value.charCodeAt(index)
     if (code === CHAR_SPACE || code === CHAR_TAB || code === CHAR_LF || code === CHAR_CR) {
       pendingSpace = result.length > 0
       index++
       continue
     }
-    if (
-      code === CHAR_BACKSLASH &&
-      index + 1 < value.length &&
-      isAsciiPunctuation(value.charCodeAt(index + 1))
-    ) {
-      index++
-      code = value.charCodeAt(index)
-    }
     if (pendingSpace) {
       result += ' '
       pendingSpace = false
     }
-    if (code >= 65 && code <= 90) code += 32
-    result += String.fromCharCode(code)
+    result += value[index]
     index++
   }
-  return result
+  return caseFold(result)
 }
 
-function unescapeBackslashes(value: string): string {
-  if (value.indexOf('\\') < 0) return value
-  let result = ''
-  let index = 0
-  while (index < value.length) {
-    const code = value.charCodeAt(index)
-    if (
-      code === CHAR_BACKSLASH &&
-      index + 1 < value.length &&
-      isAsciiPunctuation(value.charCodeAt(index + 1))
-    ) {
-      index++
-      result += value[index]
-    } else {
-      result += value[index]
-    }
-    index++
-  }
-  return result
+/**
+ * 近似 Unicode case fold。
+ *
+ * 单次小写无法让 `ẞ` 与 `SS` 归一，借助大小写往返覆盖常见展开；
+ * 不做反转义：标签匹配基于原文，`\!` 与 `!` 不相等。
+ */
+function caseFold(value: string): string {
+  return value.toLowerCase().toUpperCase().toLowerCase()
 }
 
 function isAsciiPunctuation(code: number): boolean {

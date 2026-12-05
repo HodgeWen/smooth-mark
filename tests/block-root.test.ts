@@ -198,7 +198,18 @@ describe('链接引用定义', () => {
       { label: 'dup', destination: '/first', title: null },
     ])
     expect(result.nodes).toMatchObject([
-      { type: 'paragraph', children: [{ type: 'text', value: 'text [ref]' }] },
+      {
+        type: 'paragraph',
+        children: [
+          { type: 'text', value: 'text ' },
+          {
+            type: 'link',
+            destination: 'https://example.com',
+            title: 'Title',
+            children: [{ type: 'text', value: 'ref' }],
+          },
+        ],
+      },
     ])
   })
 

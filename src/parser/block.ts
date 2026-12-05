@@ -52,7 +52,7 @@ export function parseBlocks(source: string, options: BlockParseOptions = {}): Bl
   const context = createContext(options.decodeEntity)
   const nodes: BlockNode[] = []
   scanBlocks(context, source, options.closed ?? true, nodes)
-  return { nodes, definitions: context.definitions }
+  return { nodes, definitions: [...context.definitions.values()] }
 }
 
 function scanBlocks(
@@ -145,7 +145,7 @@ function scanLevel(state: ScanState): void {
     }
 
     if (source.charCodeAt(contentStart) === 91) {
-      const match = matchLinkDefinition(source, contentStart, lineEnd)
+      const match = matchLinkDefinition(source, contentStart, state.context.decodeEntity)
       if (match) {
         registerDefinition(state, match.definition)
         start = match.nextStart
