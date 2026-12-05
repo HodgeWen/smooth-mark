@@ -27,5 +27,4 @@
 
 ## 未决
 
-- 支持的 Markdown 方言范围与扩展机制（CommonMark / GFM / 插件边界，留待 `/settle` 收敛）
 - CI 与 npm 发版流水线细节

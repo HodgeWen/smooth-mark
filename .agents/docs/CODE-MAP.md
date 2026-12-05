@@ -17,7 +17,7 @@ smoth-mark/
 │   └── model/        # 输出数据结构与公开类型定义
 ├── scripts/          # 构建后体积测量与可选语法泄漏断言
 ├── tests/            # 单元测试与边界/一致性用例
-├── benchmarks/       # 吞吐量与流式延迟性能基准（规划）
+├── benchmarks/       # 全量/分片流式性能与冻结复杂度基准，同机对标 marked / markdown-it
 └── vite.config.ts    # Vite+ 统一工具链配置：pack / test / lint / fmt
 ```
 
@@ -28,7 +28,7 @@ smoth-mark/
 | public-api | `src/index.ts` | 对外暴露基础引擎入口与公开类型，不静态引入可选语法实现 | `src/index.ts` |
 | full-api | `src/full.ts` | 聚合基础入口与 GFM/数学/HTML/自定义容器，供全功能消费与体积测量 | `src/full.ts` |
 | engine | `src/engine.ts` | 引擎生命周期、调用 stream 执行增量解析、`Renderer<T>` 分发兜底与按节点 id/version 的渲染产物缓存及 `invalidate` | `src/engine.ts` |
-| stream | `src/stream/` | 流式输入缓冲、顶层块边界推进、活跃尾块重解析、右脊柱递归冻结、节点稳定 id/version/closed 维护与 `update` 公共前缀快进复用 | `src/stream/index.ts` |
+| stream | `src/stream/` | 流式输入缓冲、顶层块边界推进、活跃尾块重解析、右脊柱递归冻结、节点稳定 id/version/closed 维护与 `update` 公共前缀快进复用；维护与活跃起点同步的尾段缓冲，避免每次写入切片全量输入 | `src/stream/index.ts` |
 | parser | `src/parser/` | 单遍行扫描、块级与容器解析（标题/段落/代码块/分隔线/引用/有序与无序列表）、惰性续行、松紧判定、链接引用定义收集与按标签索引，以及行内解析（强调/加粗定界符栈、行内代码、转义、硬/软换行、链接/图片、引用式链接、CommonMark 自动链接、命名与数字实体解码钩子）；提供可选语法扩展挂载点与 `literal`（默认）/`optimistic` 行内未闭合策略（后者按缓冲区末尾补全强调、行内代码、链接/图片、删除线与行内数学） | `src/parser/index.ts` |
 | gfm | `src/gfm/` | 可选 GFM 扩展：表格块（对齐、表头/正文行、单元格行内解析）、任务列表 `checked`、双波浪线删除线、裸 URL/`www.`/邮箱自动链接与尾随标点裁剪 | `src/gfm/index.ts` |
 | math | `src/math/` | 可选 LaTeX 数学扩展：行首 `$$` 块级（同行/跨行、转义 `\$`、未闭合流式累积）与行内 `$...$` / 同行 `$$...$$`（空白边界、内容原样保留） | `src/math/index.ts` |
@@ -37,7 +37,7 @@ smoth-mark/
 | model | `src/model/` | 引擎输出数据结构与共享类型定义（块级与行内节点含自定义容器/表格/任务状态/删除线/链接/图片/自动链接/原始 HTML/数学、渲染器契约、实体解码钩子、解析扩展与 `InlineUnclosedPolicy` 行内未闭合策略类型） | `src/model/index.ts` |
 | tests | `tests/` | 单元测试、GFM/数学/原始 HTML/自定义容器语法 fixtures、流式分片一致性、闭合节点冻结、`update` 前缀复用、行内未闭合防闪烁双模式、渲染分发/缓存与语法模块入口 tree-shaking 测试 | `tests/` |
 | size-script | `scripts/size.mjs` | 构建后统计基础/全功能 ESM 产物 gzip、校验基础产物不含可选语法块与标记，并检查全功能预算 | `scripts/size.mjs` |
-| benchmarks | `benchmarks/` | 吞吐量、流式延迟与内存分配性能基准（规划） | `benchmarks/` |
+| benchmarks | `benchmarks/` | 10 KB / 50 KB 文档的一次性全量解析与 4/8/16 字符分片流式基准（累计耗时、单片 p50/p95/max），marked / markdown-it 同机对比，以及长思考块/长列表/长引用闭合后写入复杂度验证 | `benchmarks/index.ts` |
 
 ## 依赖
 
@@ -67,7 +67,8 @@ graph TD
   tests --> full-api
   tests --> parser
   tests --> stream
-  benchmarks --> public-api
+  benchmarks --> full-api
+  benchmarks --> stream
 ```
 
 ## 关键路径
@@ -77,4 +78,5 @@ graph TD
 - 已实现（P10 自定义块级容器）：启用 `container()` 后，块级扫描在通用扩展挂载点命中定界符行，`container` 模块校验名称、提取 `key=value` 参数并创建 `container` 节点，经 `ScanState.scan` 递归解析容器体、按裸定界符行闭合；同名/异名嵌套由定界符深度计数，未闭合容器延续到输入结束，非法名称/参数与孤立裸定界符降级为普通段落；容器内已闭合子块沿通用右脊柱冻结保留引用，渲染经 `Renderer<T>.container` 分发，缺失时透传子节点。
 - 已实现（P11 行内未闭合防闪烁）：`EngineOptions.inlineUnclosed` 经 `stream` → `parseBlocks` → `ParseContext` 传入行内扫描，默认 `literal` 保持未闭合定界符字面输出；`optimistic` 时强调/加粗按定界符栈在缓冲区末尾补全（含半个闭合串），行内代码、链接/图片目标与行内删除线/数学由各模块在查找闭合失败后按末尾内容产出节点，闭合后节点类型与可见内容保持一致，已闭合块仍按原引用冻结。
 - 已实现（P12 模块化入口与体积测量）：`src/index.ts` 只保留 `createMarkdownEngine` 与公开类型，运行时不引用 GFM/数学/HTML/容器；可选语法分别从 `src/gfm/`、`src/math/`、`src/html/`、`src/container/` 子入口导入，`src/full.ts` 聚合全部语法供全功能消费；`vp pack` 以多入口 ESM + 代码分割 + 压缩构建，`scripts/size.mjs` 读取产物依赖图按文件 gzip 统计基础与全功能体积，并断言基础产物不含可选语法块或标记。
+- 已实现（P13 性能基准与收口）：`benchmarks/index.ts` 生成 10 KB / 50 KB 全语法文档，测一次性 `update` 与 4/8/16 字符 `write` 流式累计及单片 p50/p95/max，并用 marked / markdown-it 逐片重解析累积全文作同机流式对比；`benchmarks/freeze.ts` 构造长思考块、长列表与长引用，以 `readStreamStats` 内部重算计数和计时斜率验证闭合后单次 `write` 开销不随已闭合长度增长；`stream` 维护与 `activeStart` 同步的尾段缓冲，`write` 不再切片全量 `source`，消除长会话下按已闭合长度增长的隐式开销。
 - 一次性路径：`update(fullText)` 计算公共前缀，复用分叉点之前已闭合的顶层节点（引用与 `version` 不变），从分叉点所在块起点以 `closed=true` 重算尾部；无空行分隔的邻接块回退一个节点避免合并残留，文本未变时零变更。

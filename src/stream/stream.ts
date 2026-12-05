@@ -30,6 +30,8 @@ export interface MarkdownStream {
 export function createStream(options: StreamOptions = {}): MarkdownStream {
   const stats: StreamStats = { reparsedNodeCount: 0, createdNodeCount: 0 }
   let source = ''
+  /** 与 `source` 中 `activeStart` 之后的部分保持一致，避免每次写入切片整个输入。 */
+  let tail = ''
   let nodes: BlockNode[] = []
   /** `nodes` 中已冻结的顶层块数量。 */
   let frozenCount = 0
@@ -46,7 +48,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   function parseTail(final: boolean, reopenClosed: boolean): void {
     const base = frozenCount
     const tailStart = activeStart
-    const result = parseBlocks(source.slice(tailStart), {
+    const result = parseBlocks(tail, {
       closed: final,
       decodeEntity: options.decodeEntity,
       definitions: prefixDefinitions,
@@ -65,6 +67,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       prefixDefinitionOwners = definitionOwners
       frozenCount = nodes.length
       activeStart = source.length
+      tail = ''
       return
     }
 
@@ -102,6 +105,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (final) {
       frozenCount = nodes.length
       activeStart = source.length
+      tail = ''
       prefixDefinitions = definitions
       prefixDefinitionOwners = definitionOwners
       return
@@ -111,10 +115,12 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     prefixDefinitions = definitions.slice(0, prefixCount)
     prefixDefinitionOwners = definitionOwners.slice(0, prefixCount)
     activeStart = tailStart + result.starts[freezeCount]
+    tail = tail.slice(result.starts[freezeCount])
   }
 
   function resetState(): void {
     source = ''
+    tail = ''
     nodes = []
     frozenCount = 0
     nodeStarts = []
@@ -134,6 +140,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     write(chunk) {
       if (chunk.length === 0) return
       source += chunk
+      tail += chunk
       parseTail(false, false)
     },
     end() {
@@ -163,6 +170,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       prefixDefinitionOwners = prefixDefinitionOwners.slice(0, prefixCount)
 
       source = fullText
+      tail = source.slice(activeStart)
       parseTail(true, true)
     },
   }

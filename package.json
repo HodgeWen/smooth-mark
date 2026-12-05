@@ -36,6 +36,7 @@
     }
   },
   "scripts": {
+    "bench": "bun benchmarks/index.ts",
     "build": "vp pack",
     "check": "vp check",
     "fmt": "vp fmt",
@@ -45,6 +46,9 @@
   },
   "dependencies": {},
   "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "markdown-it": "^15.0.3",
+    "marked": "^18.4.0",
     "typescript": "^7.0.2",
     "vite-plus": "^1.9.0"
   },
