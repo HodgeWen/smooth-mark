@@ -1,8 +1,11 @@
 export { createMarkdownEngine } from './engine'
 export type {
   BlockNode,
+  CodeBlockNode,
   EngineOptions,
   FallbackRenderer,
+  HeadingLevel,
+  HeadingNode,
   InlineNode,
   MarkdownEngine,
   MarkdownNode,
@@ -13,4 +16,5 @@ export type {
   RenderFunction,
   Renderer,
   TextNode,
+  ThematicBreakNode,
 } from './model'

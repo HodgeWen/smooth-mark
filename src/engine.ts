@@ -1,24 +1,15 @@
-import type {
-  BlockNode,
-  EngineOptions,
-  MarkdownEngine,
-  MarkdownNode,
-  ParagraphNode,
-  RenderContext,
-  TextNode,
-} from './model'
+import { parseBlocks } from './parser'
+import type { BlockNode, EngineOptions, MarkdownEngine, MarkdownNode, RenderContext } from './model'
 
 /**
  * 创建流式 Markdown 引擎。
  *
- * P1 只提供最小段落闭环：整段文本解析为单个段落与文本节点，
- * 增量调度与完整语法解析由后续阶段接入。
+ * P2 接入一次性根块扫描；增量调度、行内解析与渲染缓存由后续阶段接入。
  */
 export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): MarkdownEngine<T> {
   let source = ''
   let nodes: BlockNode[] = []
   let closed = true
-  let nextId = 0
 
   const context: RenderContext<T> = { render: renderNodes }
 
@@ -40,6 +31,24 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
           options.fallback?.(node, context) ??
           renderNodes(node.children)
         )
+      case 'heading':
+        return (
+          options.renderer?.heading?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
+      case 'codeBlock':
+        return (
+          options.renderer?.codeBlock?.(node, context) ??
+          options.fallback?.(node, context) ??
+          missingRenderer(node)
+        )
+      case 'thematicBreak':
+        return (
+          options.renderer?.thematicBreak?.(node, context) ??
+          options.fallback?.(node, context) ??
+          missingRenderer(node)
+        )
       case 'text':
         return (
           options.renderer?.text?.(node, context) ??
@@ -49,32 +58,12 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
     }
   }
 
-  function missingRenderer(node: TextNode): never {
+  function missingRenderer(node: MarkdownNode): never {
     throw new Error(`No renderer or fallback for leaf node "${node.type}"`)
   }
 
   function parse(): void {
-    nextId = 0
-    if (source.length === 0) {
-      nodes = []
-      return
-    }
-    const paragraph: ParagraphNode = {
-      id: nextId++,
-      version: 0,
-      closed,
-      type: 'paragraph',
-      children: [],
-    }
-    const text: TextNode = {
-      id: nextId++,
-      version: 0,
-      closed,
-      type: 'text',
-      value: source,
-    }
-    paragraph.children.push(text)
-    nodes = [paragraph]
+    nodes = parseBlocks(source, { closed }).nodes
   }
 
   return {
@@ -94,7 +83,6 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
       source = ''
       nodes = []
       closed = true
-      nextId = 0
     },
     update(fullText) {
       source = fullText
@@ -104,7 +92,7 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
     render() {
       return renderNodes(nodes)
     },
-    // P1 尚未启用渲染产物缓存，先固定公开契约。
+    // 渲染产物缓存由 P7 接入，先固定公开契约。
     invalidate() {},
   }
 }

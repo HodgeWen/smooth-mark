@@ -20,7 +20,32 @@ export interface ParagraphNode extends NodeBase {
   children: InlineNode[]
 }
 
-export type BlockNode = ParagraphNode
+/** 标题级别。 */
+export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
+
+/** ATX / Setext 标题块，子节点为行内节点。 */
+export interface HeadingNode extends NodeBase {
+  type: 'heading'
+  level: HeadingLevel
+  children: InlineNode[]
+}
+
+/** 围栏或缩进代码块，内容原样保留。 */
+export interface CodeBlockNode extends NodeBase {
+  type: 'codeBlock'
+  value: string
+  /** 围栏代码块的 info string，缩进代码块为空字符串。 */
+  info: string
+  /** 是否由围栏语法产生。 */
+  fenced: boolean
+}
+
+/** 主题分隔线。 */
+export interface ThematicBreakNode extends NodeBase {
+  type: 'thematicBreak'
+}
+
+export type BlockNode = ParagraphNode | HeadingNode | CodeBlockNode | ThematicBreakNode
 export type InlineNode = TextNode
 export type MarkdownNode = BlockNode | InlineNode
 export type MarkdownNodeType = MarkdownNode['type']
