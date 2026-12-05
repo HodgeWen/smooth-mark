@@ -1,0 +1,43 @@
+# 代码地图
+
+## 树
+
+```text
+smoth-mark/
+├── src/              # 核心流式 Markdown 引擎源码（规划）
+│   ├── index.ts      # 公开 API 与类型统一导出入口（规划）
+│   ├── stream/       # 流式调度、状态机与增量输入缓冲（规划）
+│   ├── parser/       # 词法扫描与块级/行内解析核心（规划）
+│   └── model/        # 输出数据结构与公开类型定义（规划）
+├── tests/            # 单元测试与边界/一致性用例（规划）
+├── benchmarks/       # 吞吐量与流式延迟性能基准（规划）
+└── vite.config.ts    # Vite+ 统一工具链配置：pack / test / lint / fmt（规划）
+```
+
+## 模块
+
+| 模块 | 路径 | 职责 | 主要入口 |
+| --- | --- | --- | --- |
+| public-api | `src/index.ts` | 对外暴露引擎入口、工厂与公开类型（规划） | `src/index.ts` |
+| stream | `src/stream/` | 流式输入缓冲、增量推进与状态机调度（规划） | `src/stream/index.ts` |
+| parser | `src/parser/` | 词法扫描与块级/行内 Markdown 解析核心（规划） | `src/parser/index.ts` |
+| model | `src/model/` | 引擎输出数据结构与共享类型定义（规划） | `src/model/index.ts` |
+| tests | `tests/` | 单元测试、流式分片边界与规范一致性测试（规划） | `tests/` |
+| benchmarks | `benchmarks/` | 吞吐量、流式延迟与内存分配性能基准（规划） | `benchmarks/` |
+
+## 依赖
+
+```mermaid
+graph TD
+  public-api --> stream
+  public-api --> model
+  stream --> parser
+  stream --> model
+  parser --> model
+  tests --> public-api
+  benchmarks --> public-api
+```
+
+## 关键路径
+
+- 流式解析路径（规划）：调用方经 `public-api` 推入文本分片 → `stream` 维护缓冲与增量状态 → `parser` 执行词法与语法解析 → 产出 `model` 定义的结构化输出交由外部渲染层消费。
