@@ -1,5 +1,7 @@
 export { createMarkdownEngine } from './engine'
 export { gfm } from './gfm'
+export { html } from './html'
+export { math } from './math'
 export type { ParserExtension } from './parser/extension'
 export type {
   AutolinkNode,
@@ -14,6 +16,8 @@ export type {
   FallbackRenderer,
   HeadingLevel,
   HeadingNode,
+  HtmlBlockNode,
+  HtmlInlineNode,
   ImageNode,
   InlineNode,
   LinkNode,
@@ -22,6 +26,8 @@ export type {
   MarkdownEngine,
   MarkdownNode,
   MarkdownNodeType,
+  MathBlockNode,
+  MathInlineNode,
   NodeBase,
   ParagraphNode,
   RenderContext,

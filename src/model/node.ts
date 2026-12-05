@@ -98,6 +98,30 @@ export interface ThematicBreakNode extends NodeBase {
   type: 'thematicBreak'
 }
 
+/** 原始 HTML 块；`value` 为未消毒的块源码原文。 */
+export interface HtmlBlockNode extends NodeBase {
+  type: 'htmlBlock'
+  value: string
+}
+
+/** 行内原始 HTML；`value` 为未消毒的标签/注释源码原文。 */
+export interface HtmlInlineNode extends NodeBase {
+  type: 'htmlInline'
+  value: string
+}
+
+/** 块级 LaTeX 数学；`value` 为 `$$` 定界符之间的源码原文。 */
+export interface MathBlockNode extends NodeBase {
+  type: 'mathBlock'
+  value: string
+}
+
+/** 行内 LaTeX 数学；`value` 为 `$` 定界符之间的源码原文。 */
+export interface MathInlineNode extends NodeBase {
+  type: 'mathInline'
+  value: string
+}
+
 /** 表格列对齐方式；null 表示默认对齐。 */
 export type TableAlignment = 'left' | 'center' | 'right'
 
@@ -154,6 +178,8 @@ export type BlockNode =
   | HeadingNode
   | CodeBlockNode
   | ThematicBreakNode
+  | HtmlBlockNode
+  | MathBlockNode
   | BlockquoteNode
   | ListNode
   | ListItemNode
@@ -168,5 +194,7 @@ export type InlineNode =
   | LinkNode
   | ImageNode
   | AutolinkNode
+  | HtmlInlineNode
+  | MathInlineNode
 export type MarkdownNode = BlockNode | TableRowNode | TableCellNode | InlineNode
 export type MarkdownNodeType = MarkdownNode['type']

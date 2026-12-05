@@ -87,6 +87,14 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
         return options.renderer?.codeBlock?.(node, context)
       case 'codeSpan':
         return options.renderer?.codeSpan?.(node, context)
+      case 'htmlBlock':
+        return options.renderer?.htmlBlock?.(node, context)
+      case 'htmlInline':
+        return options.renderer?.htmlInline?.(node, context)
+      case 'mathBlock':
+        return options.renderer?.mathBlock?.(node, context)
+      case 'mathInline':
+        return options.renderer?.mathInline?.(node, context)
       case 'break':
         return options.renderer?.break?.(node, context)
       case 'thematicBreak':
@@ -166,6 +174,10 @@ function leafText(node: MarkdownNode): string | null {
     case 'codeSpan':
     case 'codeBlock':
     case 'autolink':
+    case 'htmlBlock':
+    case 'htmlInline':
+    case 'mathBlock':
+    case 'mathInline':
       return node.value
     case 'break':
       return '\n'
