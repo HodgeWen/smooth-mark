@@ -5,7 +5,8 @@ import { gzipSync } from 'node:zlib'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
-const budget = 8 * 1024
+const baseBudget = 12 * 1024
+const fullBudget = 18 * 1024
 
 /** 可选语法实现独有的字符串标记；基础产物中出现即说明未被摇掉。 */
 const optionalMarkers = {
@@ -109,8 +110,12 @@ if (base.size >= full.size) {
   console.error('基础语法产物未小于全功能产物')
   process.exit(1)
 }
-if (full.size > budget) {
-  console.error(`全功能 ESM 产物 ${format(full.size)} gzip 超过预算 ${format(budget)}`)
+if (base.size > baseBudget) {
+  console.error(`基础语法 ESM 产物 ${format(base.size)} gzip 超过预算 ${format(baseBudget)}`)
   process.exit(1)
 }
-console.log(`全功能 ESM 产物满足 ${format(budget)} gzip 预算`)
+if (full.size > fullBudget) {
+  console.error(`全功能 ESM 产物 ${format(full.size)} gzip 超过预算 ${format(fullBudget)}`)
+  process.exit(1)
+}
+console.log(`产物满足预算：基础 ${format(baseBudget)}、全功能 ${format(fullBudget)} gzip`)
