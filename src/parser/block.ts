@@ -1,4 +1,4 @@
-import type { BlockNode } from '../model'
+import type { BlockNode, DecodeEntity } from '../model'
 import type { LinkDefinition } from './link-definition'
 import { matchLinkDefinition } from './link-definition'
 import { parseBlockquote, parseList } from './container'
@@ -32,6 +32,8 @@ import type { ScanState } from './state'
 export interface BlockParseOptions {
   /** 文档是否已完整结束；为 false 时末尾活跃块保持 `closed=false`。 */
   closed?: boolean
+  /** 内置命名实体未命中时的外部解码钩子。 */
+  decodeEntity?: DecodeEntity
 }
 
 export interface BlockParseResult {
@@ -47,7 +49,7 @@ export interface BlockParseResult {
  * 容器通过剥离前缀后递归复用扫描器完成嵌套。
  */
 export function parseBlocks(source: string, options: BlockParseOptions = {}): BlockParseResult {
-  const context = createContext()
+  const context = createContext(options.decodeEntity)
   const nodes: BlockNode[] = []
   scanBlocks(context, source, options.closed ?? true, nodes)
   return { nodes, definitions: context.definitions }

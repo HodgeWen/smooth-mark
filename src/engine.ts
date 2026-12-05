@@ -31,6 +31,18 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
           options.fallback?.(node, context) ??
           renderNodes(node.children)
         )
+      case 'emphasis':
+        return (
+          options.renderer?.emphasis?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
+      case 'strong':
+        return (
+          options.renderer?.strong?.(node, context) ??
+          options.fallback?.(node, context) ??
+          renderNodes(node.children)
+        )
       case 'heading':
         return (
           options.renderer?.heading?.(node, context) ??
@@ -61,6 +73,18 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
           options.fallback?.(node, context) ??
           missingRenderer(node)
         )
+      case 'codeSpan':
+        return (
+          options.renderer?.codeSpan?.(node, context) ??
+          options.fallback?.(node, context) ??
+          missingRenderer(node)
+        )
+      case 'break':
+        return (
+          options.renderer?.break?.(node, context) ??
+          options.fallback?.(node, context) ??
+          missingRenderer(node)
+        )
       case 'thematicBreak':
         return (
           options.renderer?.thematicBreak?.(node, context) ??
@@ -81,7 +105,7 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
   }
 
   function parse(): void {
-    nodes = parseBlocks(source, { closed }).nodes
+    nodes = parseBlocks(source, { closed, decodeEntity: options.decodeEntity }).nodes
   }
 
   return {

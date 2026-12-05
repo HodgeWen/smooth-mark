@@ -1,12 +1,17 @@
 import type { BlockNode } from './node'
 import type { FallbackRenderer, Renderer } from './renderer'
 
+/** 命名实体解码钩子：参数为不含 `&` 与 `;` 的实体名，返回替换文本或用 null 表示未知。 */
+export type DecodeEntity = (name: string) => string | null
+
 /** 引擎创建选项。 */
 export interface EngineOptions<T> {
   /** 按节点类型声明的渲染函数；未声明的类型走 fallback 或默认透传。 */
   renderer?: Partial<Renderer<T>>
   /** 未命中渲染函数时的兜底渲染函数。 */
   fallback?: FallbackRenderer<T>
+  /** 内置高频命名实体未命中时的外部解码钩子。 */
+  decodeEntity?: DecodeEntity
 }
 
 /** 流式 Markdown 引擎的公开契约。 */

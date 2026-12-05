@@ -1,10 +1,5 @@
-import type {
-  CodeBlockNode,
-  HeadingNode,
-  ParagraphNode,
-  TextNode,
-  ThematicBreakNode,
-} from '../model'
+import type { CodeBlockNode, HeadingNode, ParagraphNode, ThematicBreakNode } from '../model'
+import { parseInline } from './inline'
 import type { LinkDefinition } from './link-definition'
 import {
   consumeIndent,
@@ -179,10 +174,7 @@ export function pushHeading(
     closed,
     type: 'heading',
     level,
-    children: [],
-  }
-  if (value.length > 0) {
-    node.children.push(createTextNode(state, value, closed))
+    children: parseInline(value, state.context, { closed }),
   }
   state.nodes.push(node)
 }
@@ -193,10 +185,7 @@ export function pushParagraph(state: ScanState, value: string, closed: boolean):
     version: 0,
     closed,
     type: 'paragraph',
-    children: [],
-  }
-  if (value.length > 0) {
-    node.children.push(createTextNode(state, value, closed))
+    children: parseInline(value, state.context, { closed }),
   }
   state.nodes.push(node)
 }
@@ -228,16 +217,6 @@ export function pushThematicBreak(state: ScanState, closed: boolean): void {
     type: 'thematicBreak',
   }
   state.nodes.push(node)
-}
-
-export function createTextNode(state: ScanState, value: string, closed: boolean): TextNode {
-  return {
-    id: state.context.nextId++,
-    version: 0,
-    closed,
-    type: 'text',
-    value,
-  }
 }
 
 export function registerDefinition(state: ScanState, definition: LinkDefinition): void {

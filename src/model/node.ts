@@ -8,10 +8,33 @@ export interface NodeBase {
   closed: boolean
 }
 
-/** 原始文本行内节点。 */
+/** 原始文本行内节点；软换行保留为文本中的 `\n`。 */
 export interface TextNode extends NodeBase {
   type: 'text'
   value: string
+}
+
+/** 强调（斜体）行内节点。 */
+export interface EmphasisNode extends NodeBase {
+  type: 'emphasis'
+  children: InlineNode[]
+}
+
+/** 加粗行内节点。 */
+export interface StrongNode extends NodeBase {
+  type: 'strong'
+  children: InlineNode[]
+}
+
+/** 行内代码节点，value 为按 CommonMark 规则处理后、未做实体或转义解码的原文。 */
+export interface CodeSpanNode extends NodeBase {
+  type: 'codeSpan'
+  value: string
+}
+
+/** 硬换行节点；软换行保留为文本中的 `\n`。 */
+export interface BreakNode extends NodeBase {
+  type: 'break'
 }
 
 /** 段落块，子节点为行内节点。 */
@@ -77,6 +100,6 @@ export type BlockNode =
   | BlockquoteNode
   | ListNode
   | ListItemNode
-export type InlineNode = TextNode
+export type InlineNode = TextNode | EmphasisNode | StrongNode | CodeSpanNode | BreakNode
 export type MarkdownNode = BlockNode | InlineNode
 export type MarkdownNodeType = MarkdownNode['type']

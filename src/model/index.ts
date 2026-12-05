@@ -1,7 +1,10 @@
 export type {
   BlockNode,
   BlockquoteNode,
+  BreakNode,
   CodeBlockNode,
+  CodeSpanNode,
+  EmphasisNode,
   HeadingLevel,
   HeadingNode,
   InlineNode,
@@ -11,8 +14,9 @@ export type {
   MarkdownNodeType,
   NodeBase,
   ParagraphNode,
+  StrongNode,
   TextNode,
   ThematicBreakNode,
 } from './node'
-export type { EngineOptions, MarkdownEngine } from './engine'
+export type { DecodeEntity, EngineOptions, MarkdownEngine } from './engine'
 export type { FallbackRenderer, RenderContext, RenderFunction, Renderer } from './renderer'

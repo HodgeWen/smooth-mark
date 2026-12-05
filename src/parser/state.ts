@@ -1,4 +1,4 @@
-import type { BlockNode } from '../model'
+import type { BlockNode, DecodeEntity } from '../model'
 import type { LinkDefinition } from './link-definition'
 
 /** 跨递归层级共享的解析状态。 */
@@ -6,6 +6,7 @@ export interface ParseContext {
   nextId: number
   definitions: LinkDefinition[]
   labels: Set<string>
+  decodeEntity: DecodeEntity | null
 }
 
 /** 在单层块扫描中记录是否有空行分隔了两个直接子块。 */
@@ -45,6 +46,6 @@ export type ScanBlocks = (
   lineBases?: Map<number, number> | null,
 ) => void
 
-export function createContext(): ParseContext {
-  return { nextId: 0, definitions: [], labels: new Set() }
+export function createContext(decodeEntity: DecodeEntity | null = null): ParseContext {
+  return { nextId: 0, definitions: [], labels: new Set(), decodeEntity }
 }
