@@ -1,4 +1,4 @@
-import type { BlockNode, DecodeEntity } from '../model'
+import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
 import type { ParserExtension } from './extension'
 import type { LinkDefinition } from './link-definition'
 
@@ -16,6 +16,8 @@ export interface ParseContext {
   decodeEntity: DecodeEntity | null
   /** 已启用的可选语法扩展。 */
   extensions: readonly ParserExtension[]
+  /** 行内未闭合语法策略；块闭合后仍按同一策略解释未闭合语法。 */
+  inlineUnclosed: InlineUnclosedPolicy
 }
 
 /** 在单层块扫描中记录是否有空行分隔了两个直接子块。 */
@@ -65,6 +67,7 @@ export function baseAt(state: ScanState, lineStart: number): number {
 export function createContext(
   decodeEntity: DecodeEntity | null = null,
   extensions: readonly ParserExtension[] = [],
+  inlineUnclosed: InlineUnclosedPolicy = 'literal',
 ): ParseContext {
   return {
     nextId: 0,
@@ -74,5 +77,6 @@ export function createContext(
     definitionOwner: 0,
     decodeEntity,
     extensions,
+    inlineUnclosed,
   }
 }

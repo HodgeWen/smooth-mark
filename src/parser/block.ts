@@ -1,4 +1,4 @@
-import type { BlockNode, DecodeEntity } from '../model'
+import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
 import { matchBlockExtension } from './extension'
 import type { ParserExtension } from './extension'
 import type { LinkDefinition } from './link-definition'
@@ -40,6 +40,8 @@ export interface BlockParseOptions {
   definitions?: readonly LinkDefinition[]
   /** 已启用的可选语法扩展。 */
   extensions?: readonly ParserExtension[]
+  /** 行内未闭合语法策略；默认 `literal`。 */
+  inlineUnclosed?: InlineUnclosedPolicy
 }
 
 export interface BlockParseResult {
@@ -59,7 +61,7 @@ export interface BlockParseResult {
  * 容器通过剥离前缀后递归复用扫描器完成嵌套。
  */
 export function parseBlocks(source: string, options: BlockParseOptions = {}): BlockParseResult {
-  const context = createContext(options.decodeEntity, options.extensions)
+  const context = createContext(options.decodeEntity, options.extensions, options.inlineUnclosed)
   if (options.definitions) {
     for (const definition of options.definitions) {
       if (context.definitions.has(definition.label)) continue

@@ -10,6 +10,7 @@ import type {
   TextNode,
 } from '../model'
 import { matchEntity } from './entity'
+import { decodeEscapesAndEntities } from './escape'
 import { matchInlineExtension } from './extension'
 import {
   findLinkLabelEnd,
@@ -29,6 +30,7 @@ export interface InlineParseOptions {
 
 const CHAR_TAB = 9
 const CHAR_LF = 10
+const CHAR_CR = 13
 const CHAR_SPACE = 32
 const CHAR_AMPERSAND = 38
 const CHAR_EXCLAMATION = 33
@@ -38,7 +40,11 @@ const CHAR_BACKTICK = 96
 const CHAR_UNDERSCORE = 95
 const CHAR_OPEN_BRACKET = 91
 const CHAR_OPEN_PAREN = 40
+const CHAR_CLOSE_PAREN = 41
 const CHAR_LT = 60
+const CHAR_GT = 62
+const CHAR_DOUBLE_QUOTE = 34
+const CHAR_SINGLE_QUOTE = 39
 const MAX_LABEL_LENGTH = 999
 
 /** 非 ASCII 字符的空白/标点判定；定界符边界才会走到这里。 */
@@ -79,6 +85,8 @@ export function parseInline(
 ): InlineNode[] {
   const closed = options.closed ?? true
   const trimTrailing = options.trimTrailingWhitespace ?? true
+  /** 策略开启时对未闭合语法按缓冲区末尾补全，块闭合后保持同一解释。 */
+  const optimistic = context.inlineUnclosed === 'optimistic'
   const nodes: InlineNode[] = []
   const length = source.length
   let buffer = ''
@@ -110,6 +118,15 @@ export function parseInline(
       const span = matchCodeSpan(source, index)
       if (span === null) {
         const runEnd = scanBacktickRun(source, index)
+        if (optimistic) {
+          const unclosed = matchUnclosedCodeSpan(source, index)
+          if (unclosed !== null) {
+            flushText()
+            nodes.push(createCodeSpanNode(context, unclosedCodeSpanValue(source, unclosed), closed))
+            index = unclosed.end
+            continue
+          }
+        }
         buffer += source.slice(index, runEnd)
         trailingLiteralWhitespace = 0
         index = runEnd
@@ -204,6 +221,23 @@ export function parseInline(
     if (code === CHAR_ASTERISK || code === CHAR_UNDERSCORE) {
       const runEnd = scanDelimiterRun(source, index, code)
       flushText()
+      if (optimistic && runEnd === length) {
+        const opener = findTrailingOpener(tail, code)
+        const runLength = runEnd - index
+        if (
+          opener !== null &&
+          runLength < opener.length &&
+          delimiterFlanking(source, index, runEnd, code).canClose
+        ) {
+          // 末尾不足长度的闭合串视为最终闭合串的前半段，按开启符剩余长度补全。
+          const closer = createSyntheticCloser(context, code, opener.length, closed, tail)
+          nodes.push(closer.node)
+          tail = closer
+          tail = processEmphasis(nodes, closer, context, closed)
+          index = runEnd
+          continue
+        }
+      }
       const node = createTextNode(context, source.slice(index, runEnd), closed)
       nodes.push(node)
       const delimiter = createDelimiter(source, index, runEnd, code, node, tail)
@@ -243,6 +277,7 @@ export function parseInline(
     buffer = buffer.slice(0, buffer.length - trailingLiteralWhitespace)
   }
   flushText()
+  if (optimistic) closeOpenDelimiters(context, nodes, tail, closed)
   return mergeTextNodes(nodes)
 }
 
@@ -260,6 +295,95 @@ function matchCodeSpan(source: string, start: number): CodeSpanBounds | null {
     search = closeEnd
   }
   return null
+}
+
+/**
+ * 乐观补全未闭合的行内代码：把反引号串之后的内容视为代码，直到缓冲区末尾。
+ *
+ * 末尾若只有长度不足的半个闭合串，则整个片段视作闭合标记而不进入代码内容。
+ */
+function matchUnclosedCodeSpan(source: string, start: number): CodeSpanBounds | null {
+  const openEnd = scanBacktickRun(source, start)
+  if (openEnd >= source.length) return null
+  const openLength = openEnd - start
+  let lastTick = -1
+  let search = openEnd
+  while (true) {
+    const tick = source.indexOf('`', search)
+    if (tick < 0) break
+    lastTick = tick
+    search = scanBacktickRun(source, tick)
+  }
+  if (lastTick >= 0 && search === source.length) {
+    const closeLength = search - lastTick
+    // 只有短于开启串的末尾片段才是半个闭合串；更长的串不能闭合，按内容处理。
+    if (closeLength < openLength) {
+      return { contentStart: openEnd, contentEnd: lastTick, end: source.length }
+    }
+  }
+  return { contentStart: openEnd, contentEnd: source.length, end: source.length }
+}
+
+/**
+ * 未闭合行内代码的乐观值：先保留全部内容（含边界空格），
+ * 待真实闭合后再按 CommonMark 规则修剪，避免回收已输出字符。
+ */
+function unclosedCodeSpanValue(source: string, span: CodeSpanBounds): string {
+  const content = source.slice(span.contentStart, span.contentEnd)
+  return content.indexOf('\n') < 0 ? content : content.replaceAll('\n', ' ')
+}
+
+/** 自栈尾向前查找同字符且仍可开启的定界符。 */
+function findTrailingOpener(tail: DelimiterRun | null, char: number): DelimiterRun | null {
+  let run = tail
+  while (run !== null) {
+    if (run.char === char && run.length > 0 && run.canOpen) return run
+    run = run.prev
+  }
+  return null
+}
+
+/** 构造只用于补全解析的虚拟闭合定界符，其文本不会进入输出。 */
+function createSyntheticCloser(
+  context: ParseContext,
+  char: number,
+  length: number,
+  closed: boolean,
+  prev: DelimiterRun | null,
+): DelimiterRun {
+  return {
+    char,
+    length,
+    originalLength: length,
+    canOpen: false,
+    canClose: true,
+    node: createTextNode(context, '', closed),
+    prev,
+    next: null,
+  }
+}
+
+/** 乐观模式下闭合所有仍可开启的未匹配定界符，模拟补全后的嵌套结构。 */
+function closeOpenDelimiters(
+  context: ParseContext,
+  nodes: InlineNode[],
+  tail: DelimiterRun | null,
+  closed: boolean,
+): void {
+  const openers: DelimiterRun[] = []
+  for (let run = tail; run !== null; run = run.prev) {
+    if (run.length > 0 && run.canOpen) openers.push(run)
+  }
+  // 由内向外补全，避免外层先包裹后把内层开启符移出顶层节点列表。
+  for (const opener of openers) {
+    if (opener.length === 0) continue
+    const openerIndex = nodes.indexOf(opener.node)
+    // 开启符之后没有任何内容时不产生空强调节点。
+    if (openerIndex < 0 || openerIndex >= nodes.length - 1) continue
+    const closer = createSyntheticCloser(context, opener.char, opener.length, closed, opener)
+    nodes.push(closer.node)
+    processEmphasis(nodes, closer, context, closed)
+  }
 }
 
 /** 行内代码内容：换行转空格，首尾同为空格且并非全空格时各去一个。 */
@@ -291,21 +415,7 @@ function createDelimiter(
   node: TextNode,
   prev: DelimiterRun | null,
 ): DelimiterRun {
-  const before = start === 0 ? CHAR_SPACE : codePointBefore(source, start)
-  const after = end === source.length ? CHAR_SPACE : (source.codePointAt(end) ?? CHAR_SPACE)
-  const beforeWhitespace = isWhitespace(before)
-  const beforePunctuation = isPunctuation(before)
-  const afterWhitespace = isWhitespace(after)
-  const afterPunctuation = isPunctuation(after)
-  const leftFlanking =
-    !afterWhitespace && (!afterPunctuation || beforeWhitespace || beforePunctuation)
-  const rightFlanking =
-    !beforeWhitespace && (!beforePunctuation || afterWhitespace || afterPunctuation)
-  const canOpen =
-    char === CHAR_ASTERISK ? leftFlanking : leftFlanking && (!rightFlanking || beforePunctuation)
-  const canClose =
-    char === CHAR_ASTERISK ? rightFlanking : rightFlanking && (!leftFlanking || afterPunctuation)
-
+  const { canOpen, canClose } = delimiterFlanking(source, start, end, char)
   const delimiter: DelimiterRun = {
     char,
     length: end - start,
@@ -318,6 +428,31 @@ function createDelimiter(
   }
   if (prev !== null) prev.next = delimiter
   return delimiter
+}
+
+/** 按定界符两侧字符计算可开启/可闭合状态。 */
+function delimiterFlanking(
+  source: string,
+  start: number,
+  end: number,
+  char: number,
+): { canOpen: boolean; canClose: boolean } {
+  const before = start === 0 ? CHAR_SPACE : codePointBefore(source, start)
+  const after = end === source.length ? CHAR_SPACE : (source.codePointAt(end) ?? CHAR_SPACE)
+  const beforeWhitespace = isWhitespace(before)
+  const beforePunctuation = isPunctuation(before)
+  const afterWhitespace = isWhitespace(after)
+  const afterPunctuation = isPunctuation(after)
+  const leftFlanking =
+    !afterWhitespace && (!afterPunctuation || beforeWhitespace || beforePunctuation)
+  const rightFlanking =
+    !beforeWhitespace && (!beforePunctuation || afterWhitespace || afterPunctuation)
+  return {
+    canOpen:
+      char === CHAR_ASTERISK ? leftFlanking : leftFlanking && (!rightFlanking || beforePunctuation),
+    canClose:
+      char === CHAR_ASTERISK ? rightFlanking : rightFlanking && (!leftFlanking || afterPunctuation),
+  }
 }
 
 /** 反复用当前闭合定界符配对可开启的同字符定界符，返回新的栈尾。 */
@@ -565,6 +700,20 @@ function parseLinkOrImage(
     }
   }
 
+  if (
+    end < 0 &&
+    context.inlineUnclosed === 'optimistic' &&
+    source.charCodeAt(after) === CHAR_OPEN_PAREN
+  ) {
+    // 未闭合的行内链接/图片按缓冲区末尾补全目标，闭合后节点类型保持一致。
+    const target = matchUnclosedLinkTarget(source, after + 1, context.decodeEntity)
+    if (target !== null) {
+      destination = target.destination
+      title = target.title
+      end = source.length
+    }
+  }
+
   if (end < 0) {
     const definition = lookupDefinition(context, textSource)
     if (definition === null) return null
@@ -585,6 +734,137 @@ function parseLinkOrImage(
 function lookupDefinition(context: ParseContext, rawLabel: string) {
   if (rawLabel.length === 0 || rawLabel.length > MAX_LABEL_LENGTH) return null
   return context.definitions.get(normalizeLabel(rawLabel)) ?? null
+}
+
+interface UnclosedLinkTarget {
+  destination: string
+  title: string | null
+}
+
+/**
+ * 未闭合 `(` 之后的目标片段。
+ *
+ * 返回 null 表示目标已经出现可闭合链接的 `)`（语法完整但无效），
+ * 或出现其他非法字符，应保持字面量；否则按缓冲区末尾补全目标与标题。
+ */
+function matchUnclosedLinkTarget(
+  source: string,
+  start: number,
+  decodeEntity: ParseContext['decodeEntity'],
+): UnclosedLinkTarget | null {
+  let index = start
+  while (index < source.length && isLinkWhitespaceCode(source.charCodeAt(index))) index++
+
+  let destination = ''
+  if (source.charCodeAt(index) === CHAR_LT) {
+    const angle = scanAngleTarget(source, index)
+    if (angle === null) return null
+    if (angle.end < 0) {
+      return { destination: decodeEscapesAndEntities(angle.value, decodeEntity), title: null }
+    }
+    destination = decodeEscapesAndEntities(angle.value, decodeEntity)
+    index = angle.end
+  } else {
+    const bare = scanBareTarget(source, index)
+    if (bare.closed) return null
+    if (bare.depth > 0 && bare.end < source.length) return null
+    destination = decodeEscapesAndEntities(bare.value, decodeEntity)
+    index = bare.end
+  }
+
+  if (index >= source.length) return { destination, title: null }
+  while (index < source.length && isLinkWhitespaceCode(source.charCodeAt(index))) index++
+  if (index >= source.length) return { destination, title: null }
+  if (source.charCodeAt(index) === CHAR_CLOSE_PAREN) return null
+
+  const title = scanTitle(source, index)
+  if (title === null) return null
+  if (!title.closed) return { destination, title: null }
+  index = title.end
+  while (index < source.length && isLinkWhitespaceCode(source.charCodeAt(index))) index++
+  if (index >= source.length) {
+    return { destination, title: decodeEscapesAndEntities(title.value, decodeEntity) }
+  }
+  return null
+}
+
+/** 扫描 `<...>` 目标；`end < 0` 表示尖括号尚未闭合。 */
+function scanAngleTarget(source: string, start: number): { value: string; end: number } | null {
+  let index = start + 1
+  let value = ''
+  while (index < source.length) {
+    const code = source.charCodeAt(index)
+    if (code === CHAR_GT) return { value, end: index + 1 }
+    if (code === CHAR_LF || code === CHAR_CR || code === CHAR_LT) return null
+    if (code === CHAR_BACKSLASH && isAsciiPunctuation(source.charCodeAt(index + 1))) {
+      value += source.slice(index, index + 2)
+      index += 2
+      continue
+    }
+    value += source[index]
+    index++
+  }
+  return { value, end: -1 }
+}
+
+/** 扫描裸目标；`closed` 表示已遇到可闭合链接的 `)`，`depth` 为残留括号深度。 */
+function scanBareTarget(
+  source: string,
+  start: number,
+): { value: string; end: number; depth: number; closed: boolean } {
+  let index = start
+  let depth = 0
+  let value = ''
+  while (index < source.length) {
+    const code = source.charCodeAt(index)
+    if (isLinkWhitespaceCode(code)) break
+    if (code === CHAR_BACKSLASH && isAsciiPunctuation(source.charCodeAt(index + 1))) {
+      value += source.slice(index, index + 2)
+      index += 2
+      continue
+    }
+    if (code === CHAR_OPEN_PAREN) {
+      depth++
+    } else if (code === CHAR_CLOSE_PAREN) {
+      if (depth === 0) return { value, end: index, depth, closed: true }
+      depth--
+    } else if (code < 32 || code === 127) {
+      break
+    }
+    value += source[index]
+    index++
+  }
+  return { value, end: index, depth, closed: false }
+}
+
+/** 扫描标题；`closed` 表示结束引号已出现。 */
+function scanTitle(
+  source: string,
+  start: number,
+): { value: string; end: number; closed: boolean } | null {
+  const opener = source.charCodeAt(start)
+  if (opener !== CHAR_DOUBLE_QUOTE && opener !== CHAR_SINGLE_QUOTE && opener !== CHAR_OPEN_PAREN) {
+    return null
+  }
+  const closer = opener === CHAR_OPEN_PAREN ? CHAR_CLOSE_PAREN : opener
+  let index = start + 1
+  let value = ''
+  while (index < source.length) {
+    const code = source.charCodeAt(index)
+    if (code === closer) return { value, end: index + 1, closed: true }
+    if (code === CHAR_BACKSLASH && isAsciiPunctuation(source.charCodeAt(index + 1))) {
+      value += source.slice(index, index + 2)
+      index += 2
+      continue
+    }
+    value += source[index]
+    index++
+  }
+  return { value, end: source.length, closed: false }
+}
+
+function isLinkWhitespaceCode(code: number): boolean {
+  return code === CHAR_SPACE || code === CHAR_TAB || code === CHAR_LF || code === CHAR_CR
 }
 
 /** 链接文本内不得再出现行内链接（包括图片 alt 中的链接）。 */

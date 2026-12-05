@@ -23,6 +23,7 @@ export type {
   HtmlInlineNode,
   ImageNode,
   InlineNode,
+  InlineUnclosedPolicy,
   LinkNode,
   ListItemNode,
   ListNode,

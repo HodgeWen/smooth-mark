@@ -5,6 +5,14 @@ import type { FallbackRenderer, Renderer } from './renderer'
 /** 命名实体解码钩子：参数为不含 `&` 与 `;` 的实体名，返回替换文本或用 null 表示未知。 */
 export type DecodeEntity = (name: string) => string | null
 
+/**
+ * 行内未闭合语法策略。
+ *
+ * - `literal`：未闭合语法按字面文本输出（默认，与一次性解析一致）。
+ * - `optimistic`：流式过程中按缓冲区末尾补全解析，提前产出对应行内节点。
+ */
+export type InlineUnclosedPolicy = 'literal' | 'optimistic'
+
 /** 引擎创建选项。 */
 export interface EngineOptions<T> {
   /** 按节点类型声明的渲染函数；未声明的类型走 fallback 或默认兜底。 */
@@ -17,6 +25,8 @@ export interface EngineOptions<T> {
   decodeEntity?: DecodeEntity
   /** 已启用的可选语法扩展；基础语法默认不包含任何扩展。 */
   extensions?: readonly ParserExtension[]
+  /** 行内未闭合语法策略；默认 `literal`，`optimistic` 用于流式防闪烁。 */
+  inlineUnclosed?: InlineUnclosedPolicy
 }
 
 /** 流式 Markdown 引擎的公开契约。 */

@@ -22,7 +22,32 @@ export const strikethrough: InlineExtension = {
     if (isWhitespace(source.charCodeAt(index + 2))) return null
 
     const close = findClosing(source, index + 2)
-    if (close < 0) return null
+    if (close < 0) {
+      if (context.inlineUnclosed !== 'optimistic') return null
+      let contentEnd = source.length
+      // 末尾单个波浪线是半个闭合串，按补全处理且不进入可见内容。
+      if (
+        source.charCodeAt(contentEnd - 1) === CHAR_TILDE &&
+        source.charCodeAt(contentEnd - 2) !== CHAR_TILDE
+      ) {
+        contentEnd--
+      }
+      if (contentEnd <= index + 2) return null
+      const children = parseInline(source.slice(index + 2, contentEnd), context, {
+        closed,
+        trimTrailingWhitespace: false,
+      })
+      return {
+        node: {
+          id: context.nextId++,
+          version: 0,
+          closed,
+          type: 'strikethrough',
+          children,
+        },
+        end: source.length,
+      }
+    }
     const children = parseInline(source.slice(index + 2, close), context, {
       closed,
       trimTrailingWhitespace: false,

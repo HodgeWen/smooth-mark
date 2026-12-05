@@ -1,4 +1,4 @@
-import type { BlockNode, DecodeEntity } from '../model'
+import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
 import { parseBlocks } from '../parser'
 import type { BlockParseResult, LinkDefinition, ParserExtension } from '../parser'
 import { adoptBlockNodes, type ReconcileState } from './reconcile'
@@ -8,6 +8,7 @@ import type { StreamStats } from './stats'
 export interface StreamOptions {
   decodeEntity?: DecodeEntity
   extensions?: readonly ParserExtension[]
+  inlineUnclosed?: InlineUnclosedPolicy
 }
 
 /** 增量流式解析状态机：维护输入缓冲、顶层块边界与活跃尾块。 */
@@ -50,6 +51,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       decodeEntity: options.decodeEntity,
       definitions: prefixDefinitions,
       extensions: options.extensions,
+      inlineUnclosed: options.inlineUnclosed,
     })
     const definitions = result.definitions
     const definitionOwners = absoluteDefinitionOwners(result, base, prefixDefinitionOwners)

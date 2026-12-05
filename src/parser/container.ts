@@ -452,7 +452,11 @@ function buildSource(
 function endsWithOpenFence(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
   scan(
-    createContext(state.context.decodeEntity, state.context.extensions),
+    createContext(
+      state.context.decodeEntity,
+      state.context.extensions,
+      state.context.inlineUnclosed,
+    ),
     inner.source,
     false,
     nodes,
@@ -502,7 +506,11 @@ function interruptsLazyContinuation(
 function hasOpenParagraph(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
   scan(
-    createContext(state.context.decodeEntity, state.context.extensions),
+    createContext(
+      state.context.decodeEntity,
+      state.context.extensions,
+      state.context.inlineUnclosed,
+    ),
     inner.source,
     false,
     nodes,

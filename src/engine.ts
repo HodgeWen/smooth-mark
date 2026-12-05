@@ -16,6 +16,7 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
   const stream = createStream({
     decodeEntity: options.decodeEntity,
     extensions: options.extensions,
+    inlineUnclosed: options.inlineUnclosed,
   })
   const cacheEnabled = options.cache ?? true
   const nodeCache = new Map<number, NodeCacheEntry<T>>()
