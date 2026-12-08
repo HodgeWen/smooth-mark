@@ -1,40 +1,34 @@
 import { describe, expect, it } from 'vite-plus/test'
-import * as base from '../src/index'
-import * as full from '../src/full'
-import { container } from '../src/container'
-import { gfm } from '../src/gfm'
-import { html } from '../src/html'
-import { math } from '../src/math'
+import * as root from '../src/index'
 
-describe('语法模块入口', () => {
-  it('基础入口只包含引擎，不导出可选语法工厂', () => {
-    expect(Object.keys(base).sort()).toEqual(['createMarkdownEngine'])
-  })
-
-  it('可选语法从各自独立入口导出', () => {
-    expect(typeof gfm).toBe('function')
-    expect(typeof math).toBe('function')
-    expect(typeof html).toBe('function')
-    expect(typeof container).toBe('function')
-  })
-
-  it('全功能入口聚合基础引擎与全部可选语法', () => {
-    expect(Object.keys(full).sort()).toEqual([
+describe('根入口导出', () => {
+  it('根入口同时导出两种形态、共享渲染与全部可选语法工厂', () => {
+    expect(Object.keys(root).sort()).toEqual([
       'container',
       'createMarkdownEngine',
+      'createMarkdownRenderer',
       'gfm',
       'html',
       'math',
+      'parseMarkdown',
     ])
   })
 
-  it('基础入口启用的引擎不解析可选语法', () => {
-    const engine = base.createMarkdownEngine<string>({
+  it('可选语法工厂保持函数导出', () => {
+    expect(typeof root.gfm).toBe('function')
+    expect(typeof root.math).toBe('function')
+    expect(typeof root.html).toBe('function')
+    expect(typeof root.container).toBe('function')
+  })
+
+  it('导入根入口不会自动启用可选语法', () => {
+    const engine = root.createMarkdownEngine<string>({
       renderer: { text: (node) => [node.value] },
     })
-    engine.update(
+    engine.write(
       '| a | b |\n| - | - |\n| 1 | 2 |\n\n$$x$$\n\n::: note\nbody\n:::\n\n<div>x</div>\n',
     )
+    engine.end()
 
     expect(engine.render()).toEqual([
       '| a | b |\n| - | - |\n| 1 | 2 |',

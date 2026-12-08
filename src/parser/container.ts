@@ -1,4 +1,5 @@
 import type { BlockNode, BlockquoteNode, ListItemNode, ListNode } from '../model'
+import { mapChildStarts, setBlockBounds, takeBlockResume } from './block-bounds'
 import { matchTaskList } from './extension'
 import {
   consumeIndent,
@@ -29,14 +30,12 @@ interface InnerSource {
   /** 由容器剥离出的惰性续行起点，供内层段落跳过 Setext 判定。 */
   lazyStarts: Set<number> | null
   /** 内层各行逻辑 0 列对应的文档绝对列。 */
-  lineBases: Map<number, number>
+  lineBases: Map<number, number> | null
 }
 
 interface CollectedItem {
-  lines: string[]
-  lazyLines: boolean[]
-  lineBases: number[]
-  trailingBreak: boolean
+  /** 项目内容重组后的内层源码与行基线。 */
+  inner: InnerSource
   /** 项目结束后下一行的起点。 */
   next: number
   /** 下一行是同类列表项时返回其标记。 */
@@ -59,6 +58,8 @@ interface CollectedItem {
  * 这类行误判为 Setext 下划线。
  */
 export function parseBlockquote(state: ScanState, start: number, scan: ScanBlocks): number {
+  const resume =
+    start === state.resumeAt ? takeBlockResume<BlockquoteNode>(state, 'blockquote') : null
   const source = state.source
   const node: BlockquoteNode = {
     id: state.context.nextId++,
@@ -72,8 +73,14 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
   const lines: string[] = []
   const lazyLines: boolean[] = []
   const lineBases: number[] = []
+  const lineStarts: number[] = []
   let trailingBreak = false
   let lineStart = start
+  if (resume !== null) {
+    node.children = resume.node.children.slice(0, resume.from)
+    // 窗口首行的续解析源码起点 = 真实偏移 − 平移量，引用块 opening 为空即源码 0 处。
+    lineStart = resume.childStarts[resume.from] - resume.shift
+  }
   let terminated = false
   let innerDirty = true
   let lazyOpen = false
@@ -102,6 +109,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
       lines.push(source.slice(lineStart, lineEnd))
       lazyLines.push(true)
       lineBases.push(baseAt(state, lineStart))
+      lineStarts.push(lineStart)
       trailingBreak = lineBreak < source.length
       lineStart = nextStart
       continue
@@ -124,6 +132,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
         )
         lazyLines.push(state.lazyStarts?.has(lineStart) === true)
         lineBases.push(lineBase + marker.contentBaseColumn)
+        lineStarts.push(lineStart)
         trailingBreak = lineBreak < source.length
         innerDirty = true
         lineStart = nextStart
@@ -144,13 +153,14 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     lines.push(source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd))
     lazyLines.push(true)
     lineBases.push(lineBase)
+    lineStarts.push(lineStart)
     trailingBreak = lineBreak < source.length
     lineStart = nextStart
   }
 
   const innerClosed = terminated || state.closed
   inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
-  scan(
+  const innerStarts = scan(
     state.context,
     inner.source,
     innerClosed,
@@ -160,6 +170,16 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     inner.lineBases,
   )
   node.closed = innerClosed
+  const windowStarts = mapChildStarts(innerStarts, lines, lineStarts)
+  if (resume === null) {
+    setBlockBounds(node, windowStarts)
+  } else {
+    // 前缀坐标保持不动，原地截断后追加窗口子块的真实偏移；新旧节点共享同一个数组。
+    const starts = resume.childStarts
+    starts.length = resume.from
+    for (const value of windowStarts) starts.push(value + resume.shift)
+    setBlockBounds(node, starts)
+  }
   return lineStart
 }
 
@@ -175,13 +195,17 @@ export function parseList(
   first: ListMarker,
   scan: ScanBlocks,
 ): number {
+  const hinted = start === state.resumeAt ? takeBlockResume<ListNode>(state, 'list') : null
+  // 窗口首行必须仍匹配同类列表标记，否则提示已过期，按无提示完整解析。
+  const resume = hinted !== null && !windowMarkerMatches(state, start, first) ? null : hinted
   const node: ListNode = {
     id: state.context.nextId++,
     version: 0,
     closed: false,
     type: 'list',
     ordered: first.ordered,
-    start: first.ordered ? first.start : 1,
+    // 窗口首行上的编号不是列表起始编号，起始编号取自旧节点。
+    start: resume !== null ? resume.node.start : first.ordered ? first.start : 1,
     tight: true,
     children: [],
   }
@@ -189,10 +213,24 @@ export function parseList(
 
   let lineStart = start
   let marker = first
-  let loose = false
+  // 窗口之前的项目对松紧的贡献已经体现在旧节点上。
+  let loose = resume !== null ? !resume.node.tight : false
   let closed = state.closed
+  let childStarts: number[]
+  let shift = 0
+  if (resume !== null) {
+    // 窗口首行的续解析源码起点 = 真实偏移 − 平移量，列表 opening 为空即源码 0 处。
+    shift = resume.shift
+    childStarts = resume.childStarts
+    lineStart = childStarts[resume.from] - shift
+    node.children = resume.node.children.slice(0, resume.from)
+    childStarts.length = resume.from
+  } else {
+    childStarts = []
+  }
 
   while (true) {
+    childStarts.push(lineStart + shift)
     const collected = collectListItem(state, lineStart, marker, scan)
     const item: ListItemNode = {
       id: state.context.nextId++,
@@ -205,20 +243,14 @@ export function parseList(
     node.children.push(item)
 
     const tracker: LooseTracker = { loose: false }
-    const inner = buildSource(
-      collected.lines,
-      collected.lazyLines,
-      collected.lineBases,
-      collected.trailingBreak,
-    )
     scan(
       state.context,
-      inner.source,
+      collected.inner.source,
       item.closed,
       item.children,
       tracker,
-      inner.lazyStarts,
-      inner.lineBases,
+      collected.inner.lazyStarts,
+      collected.inner.lineBases,
     )
     if (tracker.loose || collected.blankBeforeNext) loose = true
 
@@ -234,7 +266,25 @@ export function parseList(
 
   node.tight = !loose
   node.closed = closed
+  setBlockBounds(node, childStarts)
   return lineStart
+}
+
+/** 续解析提示要求窗口首行仍是与进入 `parseList` 时同类的列表标记。 */
+function windowMarkerMatches(state: ScanState, start: number, first: ListMarker): boolean {
+  const source = state.source
+  const lineBreak = findLineBreak(source, start)
+  const lineEnd = lineContentEnd(source, lineBreak, start)
+  const base = baseAt(state, start)
+  const indent = leadingIndent(source, start, lineEnd, base)
+  const marker = matchListMarker(
+    source,
+    skipIndent(source, start, lineEnd, 3),
+    lineEnd,
+    indent,
+    base,
+  )
+  return marker !== null && sameListKind(marker, first)
 }
 
 function collectListItem(
@@ -281,10 +331,7 @@ function collectListItem(
     blankBeforeNext: boolean,
     endedByLine: boolean,
   ): CollectedItem => ({
-    lines,
-    lazyLines,
-    lineBases,
-    trailingBreak,
+    inner: buildSource(lines, lazyLines, lineBases, trailingBreak),
     next: lineStart,
     sibling,
     blankBeforeNext,
@@ -430,20 +477,32 @@ function buildSource(
   bases: number[],
   trailingBreak: boolean,
 ): InnerSource {
-  let source = ''
+  const source =
+    lines.join('\n') +
+    (trailingBreak || (lines.length > 0 && lines[lines.length - 1] === '') ? '\n' : '')
+  // 没有制表符时列基线不参与缩进计算，无需构造逐行 Map。
+  if (source.indexOf('\t') < 0) {
+    let lazyStarts: Set<number> | null = null
+    let offset = 0
+    for (let index = 0; index < lines.length; index++) {
+      if (lazyLines[index]) {
+        if (!lazyStarts) lazyStarts = new Set()
+        lazyStarts.add(offset)
+      }
+      offset += lines[index]!.length + (index < lines.length - 1 ? 1 : 0)
+    }
+    return { source, lazyStarts, lineBases: null }
+  }
   const lineBases = new Map<number, number>()
   let lazyStarts: Set<number> | null = null
+  let offset = 0
   for (let index = 0; index < lines.length; index++) {
-    if (index > 0) source += '\n'
-    lineBases.set(source.length, bases[index] ?? 0)
+    lineBases.set(offset, bases[index] ?? 0)
     if (lazyLines[index]) {
       if (!lazyStarts) lazyStarts = new Set()
-      lazyStarts.add(source.length)
+      lazyStarts.add(offset)
     }
-    source += lines[index]
-  }
-  if (trailingBreak || (lines.length > 0 && lines[lines.length - 1] === '')) {
-    source += '\n'
+    offset += lines[index]!.length + (index < lines.length - 1 ? 1 : 0)
   }
   return { source, lazyStarts, lineBases }
 }

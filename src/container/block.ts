@@ -1,4 +1,5 @@
 import type { ContainerNode } from '../model'
+import { mapChildStarts, setBlockBounds, takeBlockResume } from '../parser/block-bounds'
 import type { BlockExtension, ParserExtension } from '../parser/extension'
 import {
   findLineBreak,
@@ -70,6 +71,7 @@ export function container(rule: ContainerRule = {}): ParserExtension {
     extractParams: rule.extractParams ?? defaultExtractParams,
   }
   const block: BlockExtension = {
+    triggers: resolved.delimiter.charAt(0),
     canStart(state, start, lineEnd) {
       return matchOpening(state.source, start, lineEnd, resolved) !== null
     },
@@ -102,10 +104,22 @@ function parseContainer(
   }
   state.nodes.push(node)
 
+  // beginBlock 记录的是行起点，此处 start 已剥离行首缩进，回退同行空白得到行起点。
+  let blockStart = start
+  while (blockStart > 0 && isSpaceOrTab(source.charCodeAt(blockStart - 1))) blockStart--
+  const resume =
+    blockStart === state.resumeAt ? takeBlockResume<ContainerNode>(state, 'container') : null
+
   const lines: string[] = []
   const bases: number[] = []
+  const lineStarts: number[] = []
   let trailingBreak = false
   let lineStart = nextStart
+  if (resume !== null) {
+    node.children = resume.node.children.slice(0, resume.from)
+    // 窗口首行的续解析源码起点 = 真实偏移 − 平移量，恰好是 opening 之后。
+    lineStart = resume.childStarts[resume.from] - resume.shift
+  }
   let lineBreak = 0
   let contentEnd = 0
   let base = 0
@@ -115,6 +129,7 @@ function parseContainer(
   const pushLine = (): void => {
     lines.push(source.slice(lineStart, contentEnd))
     bases.push(base)
+    lineStarts.push(lineStart)
     trailingBreak = lineBreak < source.length
   }
 
@@ -167,14 +182,29 @@ function parseContainer(
 
   const innerClosed = terminated || state.closed
   const body = buildBody(lines, bases, trailingBreak)
-  scanBody(state, body, innerClosed, node)
+  const innerStarts = scanBody(state, body, innerClosed, node)
   node.closed = innerClosed
+  const windowStarts = mapChildStarts(innerStarts, lines, lineStarts)
+  if (resume === null) {
+    setBlockBounds(node, windowStarts)
+  } else {
+    // 前缀坐标保持不动，原地截断后追加窗口子块的真实偏移；新旧节点共享同一个数组。
+    const starts = resume.childStarts
+    starts.length = resume.from
+    for (const value of windowStarts) starts.push(value + resume.shift)
+    setBlockBounds(node, starts)
+  }
   return lineStart
 }
 
-function scanBody(state: ScanState, body: InnerBody, closed: boolean, node: ContainerNode): void {
+function scanBody(
+  state: ScanState,
+  body: InnerBody,
+  closed: boolean,
+  node: ContainerNode,
+): number[] {
   // 直接复用块扫描器递归解析容器内容；内部闭合同样沿共享对账逻辑冻结。
-  state.scan(state.context, body.source, closed, node.children, null, null, body.lineBases)
+  return state.scan(state.context, body.source, closed, node.children, null, null, body.lineBases)
 }
 
 function buildBody(

@@ -1,4 +1,4 @@
-import { container, createMarkdownEngine, gfm, html, math } from '../src/full'
+import { container, createMarkdownEngine, gfm, html, math } from '../src/index'
 import { readStreamStats } from '../src/stream'
 import { freezeScenarios } from './documents'
 import { formatDuration, median, now } from './timing'
@@ -38,7 +38,7 @@ function measureFreeze(units: number, build: (units: number) => string): FreezeR
   }
 }
 
-/** 运行长思考块、长列表、长引用冻结场景，返回内部计数是否全部恒定。 */
+/** 运行长思考块、长列表、长引用冻结场景，返回重算节点数恒定且 p50 耗时比达标的场景是否全部通过。 */
 export function runFreezeBenchmark(): boolean {
   console.log('\n## 闭合后单次 write 开销')
   console.log('')
@@ -47,17 +47,19 @@ export function runFreezeBenchmark(): boolean {
     const small = measureFreeze(SMALL_UNITS, scenario.build)
     const large = measureFreeze(LARGE_UNITS, scenario.build)
     const stable = small.reparsedPerWrite === large.reparsedPerWrite
-    passed = passed && stable
-    const ratio = small.writeP50 === 0 ? '∞' : (large.writeP50 / small.writeP50).toFixed(2)
+    const ratio = large.writeP50 / small.writeP50
+    const inBudget = stable && ratio <= 3
+    passed = passed && inBudget
+    const ratioText = small.writeP50 === 0 ? '∞' : ratio.toFixed(2)
     console.log(
       `- ${scenario.name}：${SMALL_UNITS} → ${LARGE_UNITS} 个已闭合单元；` +
         `每次重算 ${formatCount(small.reparsedPerWrite)} → ${formatCount(large.reparsedPerWrite)} 个节点；` +
-        `p50 ${formatDuration(small.writeP50)} → ${formatDuration(large.writeP50)}（耗时比 ${ratio}×）；` +
-        `${stable ? 'PASS' : 'FAIL'}`,
+        `p50 ${formatDuration(small.writeP50)} → ${formatDuration(large.writeP50)}（耗时比 ${ratioText}×）；` +
+        `${inBudget ? 'PASS' : 'FAIL'}`,
     )
   }
   console.log('')
-  console.log(`冻结复杂度（内部重算计数不随已闭合长度增长）：${passed ? 'PASS' : 'FAIL'}`)
+  console.log(`冻结复杂度（重算节点数恒定且 p50 耗时比 ≤ 3）：${passed ? 'PASS' : 'FAIL'}`)
   return passed
 }
 

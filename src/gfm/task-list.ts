@@ -13,6 +13,7 @@ const CHAR_UPPER_X = 88
  * 标记允许缩进，但必须位于列表项首行内容开头；标记后必须是空白或行尾。
  */
 export const taskList: TaskListExtension = {
+  triggers: '[',
   match(text) {
     let index = 0
     while (index < text.length && isSpaceOrTab(text.charCodeAt(index))) index++

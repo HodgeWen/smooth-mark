@@ -22,6 +22,8 @@ const CHAR_BACKTICK = 96
  * 不做解码、白名单或消毒，也不参与其他行内语法的解释。
  */
 export const htmlInline: InlineExtension = {
+  triggers: '<',
+  reuseOpeners: '<',
   match(source, index, context, closed) {
     if (source.charCodeAt(index) !== CHAR_LT) return null
     const end = matchInlineHtml(source, index)

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-label="smoth-mark 渲染管线">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220" />
+      <stop offset="0.55" stop-color="#0d1a2b" />
+      <stop offset="1" stop-color="#0a1320" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#14b8a6" />
+      <stop offset="1" stop-color="#5eead4" />
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="10" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#5eead4" />
+    </marker>
+  </defs>
+
+  <rect width="960" height="420" rx="28" fill="url(#bg)" />
+  <circle cx="120" cy="70" r="130" fill="#5eead4" opacity="0.06" />
+  <circle cx="860" cy="360" r="180" fill="#fbbf24" opacity="0.045" />
+
+  <text x="64" y="78" fill="#5eead4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" letter-spacing="4">SMOTH-MARK</text>
+  <text x="64" y="126" fill="#dce6f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="34" font-weight="700">流式解析管线</text>
+  <text x="64" y="162" fill="#8b9ab1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="16">write(chunk) → 解析活跃叶块 → 冻结已闭合块 → 分发 Renderer&lt;T&gt;</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15">
+    <rect x="64" y="214" width="178" height="96" rx="16" fill="#111a28" stroke="#2b3b54" />
+    <text x="90" y="250" fill="#8b9ab1" font-size="12" letter-spacing="2">01 / INPUT</text>
+    <text x="90" y="282" fill="#dce6f5" font-size="18">write(chunk)</text>
+
+    <rect x="282" y="214" width="178" height="96" rx="16" fill="#111a28" stroke="#2b3b54" />
+    <text x="308" y="250" fill="#8b9ab1" font-size="12" letter-spacing="2">02 / PARSE</text>
+    <text x="308" y="282" fill="#dce6f5" font-size="18">active leaf</text>
+
+    <rect x="500" y="214" width="178" height="96" rx="16" fill="#111a28" stroke="#5eead4" stroke-opacity="0.5" filter="url(#glow)" />
+    <text x="526" y="250" fill="#5eead4" font-size="12" letter-spacing="2">03 / FREEZE</text>
+    <text x="526" y="282" fill="#dce6f5" font-size="18">closed blocks</text>
+
+    <rect x="718" y="214" width="178" height="96" rx="16" fill="#111a28" stroke="#2b3b54" />
+    <text x="744" y="250" fill="#8b9ab1" font-size="12" letter-spacing="2">04 / RENDER</text>
+    <text x="744" y="282" fill="#dce6f5" font-size="18">Renderer&lt;T&gt;</text>
+
+    <path d="M242 262 H282" stroke="url(#accent)" stroke-width="2" marker-end="url(#arrow)" />
+    <path d="M460 262 H500" stroke="url(#accent)" stroke-width="2" />
+    <path d="M678 262 H718" stroke="url(#accent)" stroke-width="2" />
+  </g>
+
+  <g fill="#8b9ab1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">
+    <text x="64" y="362">任意 4–16 字符分片</text>
+    <text x="330" y="362">只重算最右活跃路径</text>
+    <text x="604" y="362">稳定 id · version · closed</text>
+  </g>
+</svg>

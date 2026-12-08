@@ -1,4 +1,11 @@
 export { createMarkdownEngine } from './engine'
+export { parseMarkdown } from './parse'
+export { createMarkdownRenderer } from './render'
+export { gfm } from './gfm'
+export { math } from './math'
+export { html } from './html'
+export { container } from './container'
+export type { ContainerRule } from './container'
 export type { ParserExtension } from './parser/extension'
 export type {
   AutolinkNode,
@@ -25,13 +32,16 @@ export type {
   MarkdownEngine,
   MarkdownNode,
   MarkdownNodeType,
+  MarkdownRenderer,
   MathBlockNode,
   MathInlineNode,
   NodeBase,
   ParagraphNode,
+  ParseOptions,
   RenderContext,
   RenderFunction,
   Renderer,
+  RenderOptions,
   StrikethroughNode,
   StrongNode,
   TableAlignment,

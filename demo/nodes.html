@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>smoth-mark · 节点画廊</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="gallery-page">
+    <header class="topbar">
+      <div class="brand">
+        <a class="brand-home" href="./index.html">
+          <span class="brand-dot"></span>
+          <span class="brand-name">smoth-mark</span>
+        </a>
+        <span class="brand-tag">node gallery</span>
+      </div>
+      <div class="controls">
+        <span class="gallery-count" id="node-count">—</span>
+        <a class="button button-ghost" href="./bench.html">⚡ 性能基准</a>
+        <a class="button button-ghost" href="./index.html">← 流式演示</a>
+      </div>
+    </header>
+
+    <main class="gallery-main">
+      <section class="hero">
+        <div class="eyebrow">Renderer&lt;string&gt; · demo</div>
+        <h1>节点画廊</h1>
+        <p>
+          引擎只产出结构，不决定视觉。下面每一张卡片都由
+          <code>demo/renderer.js</code>
+          里对应的渲染函数生成，DOM 上的
+          <code>data-node</code>
+          等属性直接来自真实解析节点。
+        </p>
+        <div class="hero-meta">
+          <span>纯 HTML 字符串</span>
+          <span>框架无关</span>
+          <span>可自由替换</span>
+        </div>
+      </section>
+
+      <section id="gallery" class="gallery"></section>
+    </main>
+
+    <script type="module" src="./nodes.js"></script>
+  </body>
+</html>

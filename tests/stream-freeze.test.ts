@@ -268,55 +268,6 @@ describe('reset', () => {
   })
 })
 
-describe('update 复用闭合前缀', () => {
-  it('纯追加更新复用前缀节点并扩展尾块', () => {
-    const engine = createMarkdownEngine()
-    engine.update('# title\n\n- a\n')
-    const heading = engine.nodes[0] as HeadingNode
-    const list = engine.nodes[1] as ListNode
-    const headingVersion = heading.version
-    const listVersion = list.version
-
-    engine.update('# title\n\n- a\n- b\n')
-
-    expect(engine.nodes[0]).toBe(heading)
-    expect(engine.nodes[1]).toBe(list)
-    expect(heading.version).toBe(headingVersion)
-    expect(list.version).toBeGreaterThan(listVersion)
-    expect(list.children).toHaveLength(2)
-  })
-
-  it('文本未变的 update 不改变引用、id 与 version', () => {
-    const engine = createMarkdownEngine()
-    engine.update('# title\n\ntext\n')
-    const snapshot = engine.nodes.map((node) => ({
-      node,
-      id: node.id,
-      version: node.version,
-    }))
-
-    engine.update('# title\n\ntext\n')
-
-    for (const item of snapshot) {
-      expect(engine.nodes.find((node) => node === item.node)).toBe(item.node)
-      expect(item.node.id).toBe(item.id)
-      expect(item.node.version).toBe(item.version)
-    }
-  })
-
-  it('纯追加更新可把未换行末行重新解释并合并回前一段落', () => {
-    const engine = createMarkdownEngine()
-    engine.update('para\n#')
-    const paragraph = engine.nodes[0] as ParagraphNode
-
-    engine.update('para\n#x\n')
-
-    expect(engine.nodes).toHaveLength(1)
-    expect(engine.nodes[0]).toBe(paragraph)
-    expect(paragraph.children[0]).toMatchObject({ type: 'text', value: 'para\n#x' })
-  })
-})
-
 function measureAppend(
   engine: ReturnType<typeof createMarkdownEngine>,
   stats: { reparsedNodeCount: number },

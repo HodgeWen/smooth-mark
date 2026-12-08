@@ -5,13 +5,8 @@ const CHAR_SPACE = 32
 
 /** 查找从 start 开始的下一个换行符位置，未找到时返回文本长度。 */
 export function findLineBreak(source: string, start: number): number {
-  let index = start
-  const length = source.length
-  while (index < length) {
-    if (source.charCodeAt(index) === CHAR_LF) return index
-    index++
-  }
-  return length
+  const index = source.indexOf('\n', start)
+  return index < 0 ? source.length : index
 }
 
 /** 去掉行尾 CR 后的内容结束位置。 */

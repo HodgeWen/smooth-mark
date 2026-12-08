@@ -1,6 +1,9 @@
 import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
-import type { ParserExtension } from './extension'
+import type { BlockResume } from './block-bounds'
+import type { InlineExtension, ParserExtension } from './extension'
+import { createInlineSpecials } from './special'
 import type { LinkDefinition } from './link-definition'
+import type { InlineReuseHint } from './reuse'
 
 /** 跨递归层级共享的解析状态。 */
 export interface ParseContext {
@@ -13,11 +16,29 @@ export interface ParseContext {
   definitionOwners: number[]
   /** 当前正在解析的顶层块完成后将拥有的块数量，供嵌套定义归属。 */
   definitionOwner: number
+  /** 是否记录流式调度所需的顶层块起点与定义归属。 */
+  trackStreamState: boolean
   decodeEntity: DecodeEntity | null
   /** 已启用的可选语法扩展。 */
   extensions: readonly ParserExtension[]
+  /** 已启用扩展中的行内匹配器，避免每次行内扫描重复筛选。 */
+  inlineExtensions: readonly InlineExtension[]
+  /** 核心语法与扩展触发字符合并后的行内扫描查找表。 */
+  inlineSpecials: Uint8Array
+  /** 是否存在无法用触发字符/候选位置快速跳过的行内扩展。 */
+  inlineUnrestricted: boolean
   /** 行内未闭合语法策略；块闭合后仍按同一策略解释未闭合语法。 */
   inlineUnclosed: InlineUnclosedPolicy
+  /** 流式解析中，失败匹配后仍可能开启构造的字符查找表；非流式为 null。 */
+  inlineReuseOpeners: Uint8Array | null
+  /** 存在无法按字符预判的候选扩展，任何扩展匹配失败都视为可能开启构造。 */
+  inlineReuseUnrestricted: boolean
+  /** 上一次流式解析各叶子节点的行内复用提示，按叶子顺序排列。 */
+  inlineReuse: readonly InlineReuseHint[] | null
+  /** 当前叶子在复用提示序列中的位置。 */
+  inlineReuseIndex: number
+  /** 本次解析各叶子节点的行内复用提示，供下一次解析续接。 */
+  capturedInlineReuse: InlineReuseHint[] | null
 }
 
 /** 在单层块扫描中记录是否有空行分隔了两个直接子块。 */
@@ -33,8 +54,8 @@ export type ScanBlocks = (
   loose?: LooseTracker | null,
   lazyStarts?: Set<number> | null,
   lineBases?: Map<number, number> | null,
-  starts?: number[] | null,
-) => void
+  resume?: (BlockResume & { at: number }) | null,
+) => number[]
 
 /** 单层块扫描状态。 */
 export interface ScanState {
@@ -53,10 +74,14 @@ export interface ScanState {
   lineBases: Map<number, number> | null
   /** 由外层容器惰性续行而来的行起点；这些行不能按 Setext 下划线解释。 */
   lazyStarts: Set<number> | null
-  /** 是否为根级扫描；根级负责记录顶层块起点与定义归属。 */
+  /** 是否为根级扫描；根级负责顶层块的定义归属记账。 */
   root: boolean
-  /** 根级顶层块起点，与 `nodes` 一一对应；嵌套扫描为 null。 */
-  starts: number[] | null
+  /** 本层各子块首行起点，与 `nodes` 平行；扫描结束时随返回值交出。 */
+  childStarts: number[]
+  /** 续解析提示；仅根层扫描可能携带，嵌套扫描一律为 null。 */
+  resume: BlockResume | null
+  /** 提示目标块在本层源码中的行起点；越过该位置仍未消费的提示会被丢弃。 */
+  resumeAt: number
 }
 
 /** 取某行逻辑 0 列对应的文档绝对列；根级文档为 0。 */
@@ -64,19 +89,87 @@ export function baseAt(state: ScanState, lineStart: number): number {
   return state.lineBases?.get(lineStart) ?? 0
 }
 
+/** 复用流式解析上下文：只重置每次解析都会变化的状态，保留扩展查找表。 */
+export function resetContext(
+  context: ParseContext,
+  inlineReuse: readonly InlineReuseHint[] | null,
+  trackStreamState: boolean,
+): void {
+  context.nextId = 0
+  context.definitions.clear()
+  context.definitionOrder.length = 0
+  context.definitionOwners.length = 0
+  context.definitionOwner = 0
+  context.trackStreamState = trackStreamState
+  context.inlineReuse = inlineReuse
+  context.inlineReuseIndex = 0
+  context.capturedInlineReuse = trackStreamState ? [] : null
+}
+
 export function createContext(
   decodeEntity: DecodeEntity | null = null,
   extensions: readonly ParserExtension[] = [],
   inlineUnclosed: InlineUnclosedPolicy = 'literal',
+  trackStreamState = false,
+  inlineReuse: readonly InlineReuseHint[] | null = null,
 ): ParseContext {
+  const inlineExtensions: InlineExtension[] = []
+  const inlineTriggers = new Uint8Array(128)
+  const reuseOpeners = trackStreamState ? new Uint8Array(128) : null
+  let inlineUnrestricted = false
+  let reuseUnrestricted = false
+  for (const extension of extensions) {
+    if (extension.inline === undefined) continue
+    const inline = extension.inline
+    inlineExtensions.push(inline)
+    const triggers = inline.triggers
+    if (triggers !== undefined) {
+      if (triggers.length === 0 && inline.nextCandidate === undefined) {
+        inlineUnrestricted = true
+      }
+      for (let index = 0; index < triggers.length; index++) {
+        const code = triggers.charCodeAt(index)
+        if (code < 128) inlineTriggers[code] = 1
+        else inlineUnrestricted = true
+      }
+    } else if (inline.nextCandidate === undefined) {
+      inlineUnrestricted = true
+    }
+    if (reuseOpeners === null) continue
+    const openers = inline.reuseOpeners
+    if (openers !== undefined) {
+      for (let index = 0; index < openers.length; index++) {
+        const code = openers.charCodeAt(index)
+        if (code < 128) reuseOpeners[code] = 1
+      }
+      continue
+    }
+    if (triggers === undefined) {
+      reuseUnrestricted = true
+      continue
+    }
+    for (let index = 0; index < triggers.length; index++) {
+      const code = triggers.charCodeAt(index)
+      if (code < 128) reuseOpeners[code] = 1
+    }
+  }
   return {
     nextId: 0,
     definitions: new Map(),
     definitionOrder: [],
     definitionOwners: [],
     definitionOwner: 0,
+    trackStreamState,
     decodeEntity,
     extensions,
+    inlineExtensions,
+    inlineSpecials: createInlineSpecials(inlineTriggers),
+    inlineUnrestricted,
     inlineUnclosed,
+    inlineReuseOpeners: reuseOpeners,
+    inlineReuseUnrestricted: reuseUnrestricted,
+    inlineReuse,
+    inlineReuseIndex: 0,
+    capturedInlineReuse: trackStreamState ? [] : null,
   }
 }

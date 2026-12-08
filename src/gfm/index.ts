@@ -1,10 +1,15 @@
 import type { InlineExtension, ParserExtension } from '../parser/extension'
-import { autolink } from './autolink'
+import { autolink, nextAutolinkCandidate } from './autolink'
 import { strikethrough } from './strikethrough'
 import { tableBlock } from './table'
 import { taskList } from './task-list'
 
 const gfmInline: InlineExtension = {
+  fastAppendSafe: true,
+  reuseOpeners: '~',
+  nextCandidate(source, index) {
+    return nextAutolinkCandidate(source, index, true)
+  },
   match(source, index, context, closed) {
     return (
       strikethrough.match(source, index, context, closed) ??

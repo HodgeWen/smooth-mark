@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { createMarkdownEngine, type Renderer } from '../src/index'
+import { createMarkdownRenderer, parseMarkdown, type Renderer } from '../src/index'
 import type { BlockNode, MarkdownNode } from '../src/index'
 import { parseBlocks } from '../src/parser'
 
@@ -797,10 +797,8 @@ describe('容器模型与引擎分发', () => {
   })
 
   it('未提供容器渲染器时透传子节点，提供时可自定义输出', () => {
-    const engine = createMarkdownEngine<string>({ renderer: stringRenderer })
-    engine.update('> - a\n>   - b\n')
-
-    expect(engine.render()).toEqual([
+    const renderer = createMarkdownRenderer<string>({ renderer: stringRenderer })
+    expect(renderer.render(parseMarkdown('> - a\n>   - b\n'))).toEqual([
       '<quote>',
       '<ul>',
       '<li>',
@@ -815,7 +813,7 @@ describe('容器模型与引擎分发', () => {
       '</quote>',
     ])
 
-    const headings = createMarkdownEngine<string>({
+    const headings = createMarkdownRenderer<string>({
       renderer: {
         blockquote: (node, context) => [
           `quote(${node.children.length})`,
@@ -824,7 +822,6 @@ describe('容器模型与引擎分发', () => {
         text: (node) => [node.value],
       },
     })
-    headings.update('> x\n>\n> y\n')
-    expect(headings.render()).toEqual(['quote(2)', 'x', 'y'])
+    expect(headings.render(parseMarkdown('> x\n>\n> y\n'))).toEqual(['quote(2)', 'x', 'y'])
   })
 })

@@ -19,13 +19,60 @@ const CHAR_BACKTICK = 96
 const CHAR_TILDE = 126
 const CHAR_DIGIT_0 = 48
 const CHAR_DIGIT_9 = 57
+const CHAR_UPPER_H = 72
 const CHAR_UPPER_A = 65
+const CHAR_UPPER_W = 87
 const CHAR_UPPER_Z = 90
 const CHAR_LOWER_A = 97
+const CHAR_LOWER_H = 104
+const CHAR_LOWER_W = 119
 const CHAR_LOWER_Z = 122
+
+/**
+ * 单遍扫描下一个自动链接候选位置。
+ *
+ * `includeTilde` 用于 GFM 组合扩展，把删除线起始的 `~` 一并纳入，
+ * 避免两个扩展各自扫描同一段文本。
+ *
+ * 从左到右逐字符扫描零临时分配：URL 前缀首字符、`~` 与邮箱本地部分
+ * 起点按位置先后统一判定，先出现者胜。
+ */
+export function nextAutolinkCandidate(source: string, index: number, includeTilde = false): number {
+  const length = source.length
+  for (let position = index; position < length; position++) {
+    const code = source.charCodeAt(position)
+    if (includeTilde && code === CHAR_TILDE) return position
+    if (
+      (code === CHAR_LOWER_H ||
+        code === CHAR_UPPER_H ||
+        code === CHAR_LOWER_W ||
+        code === CHAR_UPPER_W) &&
+      !isWordBefore(source, position)
+    ) {
+      if (
+        startsWithIgnoreCase(source, position, 'http://') ||
+        startsWithIgnoreCase(source, position, 'https://') ||
+        startsWithIgnoreCase(source, position, 'www.')
+      ) {
+        return position
+      }
+    }
+    if (code === CHAR_AT) {
+      let localStart = position
+      while (localStart > 0 && isEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
+      if (localStart >= index && localStart < position && !isWordBefore(source, localStart)) {
+        return localStart
+      }
+    }
+  }
+  return length
+}
 
 /** GFM 扩展自动链接：裸 URL、`www.` 与邮箱。 */
 export const autolink: InlineExtension = {
+  nextCandidate(source, index) {
+    return nextAutolinkCandidate(source, index)
+  },
   match(source, index, context, closed) {
     const target = matchExtendedAutolink(source, index)
     if (target === null) return null

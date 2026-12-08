@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { createMarkdownEngine, type Renderer } from '../src/index'
+import {
+  createMarkdownEngine,
+  createMarkdownRenderer,
+  parseMarkdown,
+  type Renderer,
+} from '../src/index'
 import { parseBlocks } from '../src/parser'
 
 function blockNodes(source: string, closed = true) {
@@ -326,12 +331,12 @@ describe('流式末尾活跃块', () => {
 })
 
 describe('引擎接入根块扫描', () => {
-  it('update 生成闭合块树并可按类型渲染', () => {
-    const engine = createMarkdownEngine<string>({ renderer: stringRenderer })
-    engine.update('# Title\n\ntext\n\n```js\ncode\n```\n\n---\n')
+  it('全量解析生成闭合块树并可按类型渲染', () => {
+    const nodes = parseMarkdown('# Title\n\ntext\n\n```js\ncode\n```\n\n---\n')
+    const renderer = createMarkdownRenderer<string>({ renderer: stringRenderer })
 
-    expect(engine.render()).toEqual(['<h1>', 'Title', 'text', 'code\n', '---'])
-    expect(engine.nodes.every((node) => node.closed)).toBe(true)
+    expect(renderer.render(nodes)).toEqual(['<h1>', 'Title', 'text', 'code\n', '---'])
+    expect(nodes.every((node) => node.closed)).toBe(true)
   })
 
   it('write 期间未闭合围栏保持 streaming，end 后闭合', () => {

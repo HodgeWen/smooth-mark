@@ -1,6 +1,8 @@
 import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
+  createMarkdownRenderer,
+  parseMarkdown,
   type ContainerNode,
   type MarkdownNode,
   type Renderer,
@@ -149,7 +151,7 @@ describe('自定义容器流式与冻结', () => {
     'text\n\n::: note\nx\n:::\n\n::: stray\n',
   ]
 
-  it('1 字符切分与一次性 update 的节点树一致', () => {
+  it('1 字符切分与 parseMarkdown 的节点树一致', () => {
     for (const source of documents) {
       const reference = normalize(oneShot(source))
       const engine = createMarkdownEngine({ extensions })
@@ -199,15 +201,13 @@ describe('自定义容器流式与冻结', () => {
 
 describe('自定义容器渲染分发', () => {
   it('缺失渲染器时透传子节点，提供时按名称与参数输出', () => {
-    const passthrough = createMarkdownEngine<string>({
-      extensions,
+    const source = '::: note\nalpha **beta**\n:::\n'
+    const passthrough = createMarkdownRenderer<string>({
       renderer: { text: (node) => [node.value] },
     })
-    passthrough.update('::: note\nalpha **beta**\n:::\n')
-    expect(passthrough.render()).toEqual(['alpha ', 'beta'])
+    expect(passthrough.render(parseMarkdown(source, { extensions }))).toEqual(['alpha ', 'beta'])
 
-    const custom = createMarkdownEngine<string>({
-      extensions,
+    const custom = createMarkdownRenderer<string>({
       renderer: {
         container: (node, context) => [
           `<${node.name} ${node.params.level ?? ''}>`,
@@ -218,8 +218,9 @@ describe('自定义容器渲染分发', () => {
         text: (node) => [node.value],
       },
     })
-    custom.update('::: note level=2\nalpha **beta**\n:::\n')
-    expect(custom.render()).toEqual(['<note 2>', 'alpha ', '**', 'beta', '**', '</note>'])
+    expect(
+      custom.render(parseMarkdown('::: note level=2\nalpha **beta**\n:::\n', { extensions })),
+    ).toEqual(['<note 2>', 'alpha ', '**', 'beta', '**', '</note>'])
   })
 
   it('Renderer<T> 按 container 节点收窄参数', () => {
@@ -229,9 +230,7 @@ describe('自定义容器渲染分发', () => {
 })
 
 function oneShot(source: string): readonly MarkdownNode[] {
-  const engine = createMarkdownEngine({ extensions })
-  engine.update(source)
-  return engine.nodes
+  return parseMarkdown(source, { extensions })
 }
 
 /** 去掉 id / version，保留类型、层级、字段、文本与闭合状态。 */

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
+  createMarkdownRenderer,
+  parseMarkdown,
   type ListItemNode,
   type ListNode,
   type MarkdownNode,
@@ -9,6 +11,7 @@ import {
   type TableRowNode,
 } from '../src/index'
 import { gfm } from '../src/gfm'
+import { nextAutolinkCandidate } from '../src/gfm/autolink'
 import { createContext, parseBlocks, parseInline } from '../src/parser'
 
 const extensions = [gfm()]
@@ -359,10 +362,51 @@ describe('GFM 自动链接', () => {
   })
 })
 
+describe('GFM 自动链接候选扫描', () => {
+  const naturalText =
+    'The whole story began when a wandering hawk wheeled over the harbor, while ' +
+    'households withheld whatever warmth their hearths still held. Meanwhile the ' +
+    'whitewashed walls, worn by weather, heard every whisper; he hardly knew how, ' +
+    'or where, the hours went.'
+
+  it('自然长文本全 index 与原实现一致', () => {
+    expectSameCandidates(naturalText)
+  })
+
+  it('裸 URL 大小写混用与单词内 h/w 全 index 一致', () => {
+    expectSameCandidates(
+      'HTTP://Example.COM/Page, mixed: https://Case.TEST/path?x=1 www.Dots.UPPER.io ' +
+        'xhttps://in-word xwww.hidden ahw what wwwx w.ww. HtTpS://UpPeR.Foo/Bar WwW.Point.Start',
+    )
+  })
+
+  it('邮箱全 index 一致，含本地部分越过起点被跳过', () => {
+    expectSameCandidates(
+      'write to william@example.com or foo.bar_baz+tag@sub.example.org, also a@b.c ' +
+        'bad@ nohost@ ok@q.io mailto:x@y.zz user@@double@@x www.mail@trap.com',
+    )
+  })
+
+  it('含 ~ 文本在 includeTilde 两种取值下全 index 一致', () => {
+    expectSameCandidates('a ~b ~~c~~ https://x.com ~ foo@bar.com ~~~ w~w www.~tilde')
+  })
+
+  it('空字符串与单字符全 index 一致', () => {
+    expectSameCandidates('')
+    expectSameCandidates('a')
+    expectSameCandidates('h')
+    expectSameCandidates('w')
+    expectSameCandidates('H')
+    expectSameCandidates('W')
+    expectSameCandidates('@')
+    expectSameCandidates('~')
+    expectSameCandidates('.')
+  })
+})
+
 describe('GFM 渲染分发', () => {
   it('新节点类型可路由到渲染函数并复用默认兜底', () => {
-    const engine = createMarkdownEngine<string>({
-      extensions,
+    const renderer = createMarkdownRenderer<string>({
       renderer: {
         table: (node, context) => ['<table>', ...context.render(node.children), '</table>'],
         tableRow: (node, context) => ['<tr>', ...context.render(node.children), '</tr>'],
@@ -371,8 +415,8 @@ describe('GFM 渲染分发', () => {
         text: (node) => [node.value],
       },
     })
-    engine.update('| a |\n| --- |\n| ~~b~~ |\n')
-    expect(engine.render()).toEqual([
+    const nodes = parseMarkdown('| a |\n| --- |\n| ~~b~~ |\n', { extensions })
+    expect(renderer.render(nodes)).toEqual([
       '<table>',
       '<tr>',
       '<td>',
@@ -397,9 +441,7 @@ function itemText(item: ListItemNode): string {
 }
 
 function oneShot(source: string): readonly MarkdownNode[] {
-  const engine = createMarkdownEngine({ extensions })
-  engine.update(source)
-  return engine.nodes
+  return parseMarkdown(source, { extensions })
 }
 
 function streamed(source: string, closed: boolean): readonly MarkdownNode[] {
@@ -423,3 +465,129 @@ function normalize(nodes: readonly MarkdownNode[]): unknown[] {
     return record
   })
 }
+
+// ===== nextAutolinkCandidate 对照基准：重构前的原实现原样拷贝 =====
+
+const ORACLE_UNDERSCORE = 95
+const ORACLE_UPPER_A = 65
+const ORACLE_UPPER_Z = 90
+const ORACLE_LOWER_A = 97
+const ORACLE_LOWER_Z = 122
+const ORACLE_DIGIT_0 = 48
+const ORACLE_DIGIT_9 = 57
+
+function nextAutolinkCandidateOracle(source: string, index: number, includeTilde = false): number {
+  const length = source.length
+  let candidate = length
+
+  if (includeTilde) {
+    const tilde = source.indexOf('~', index)
+    if (tilde >= 0) candidate = tilde
+  }
+
+  let cursor = index
+  while (cursor < length && cursor < candidate) {
+    const found = nextUrlLikeStart(source, cursor)
+    if (found < 0 || found >= candidate) break
+    if (!oracleIsWordBefore(source, found)) {
+      if (
+        oracleStartsWithIgnoreCase(source, found, 'http://') ||
+        oracleStartsWithIgnoreCase(source, found, 'https://') ||
+        oracleStartsWithIgnoreCase(source, found, 'www.')
+      ) {
+        candidate = found
+        break
+      }
+    }
+    cursor = found + 1
+  }
+
+  let at = source.indexOf('@', index)
+  while (at >= 0 && at < candidate) {
+    let localStart = at
+    while (localStart > 0 && oracleIsEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
+    if (localStart >= index && localStart < at && !oracleIsWordBefore(source, localStart)) {
+      candidate = localStart
+      break
+    }
+    at = source.indexOf('@', at + 1)
+  }
+
+  return candidate
+}
+
+function nextUrlLikeStart(source: string, index: number): number {
+  let best = -1
+  for (const char of 'hHwW') {
+    const found = source.indexOf(char, index)
+    if (found >= 0 && (best < 0 || found < best)) best = found
+  }
+  return best
+}
+
+function oracleStartsWithIgnoreCase(source: string, start: number, value: string): boolean {
+  if (start + value.length > source.length) return false
+  for (let index = 0; index < value.length; index++) {
+    const code = source.charCodeAt(start + index)
+    const expected = value.charCodeAt(index)
+    if (oracleToLower(code) !== expected) return false
+  }
+  return true
+}
+
+function oracleToLower(code: number): number {
+  return code >= ORACLE_UPPER_A && code <= ORACLE_UPPER_Z ? code + 32 : code
+}
+
+function oracleIsWordBefore(source: string, index: number): boolean {
+  if (index === 0) return false
+  const code = source.charCodeAt(index - 1)
+  return oracleIsAsciiAlnum(code) || code === ORACLE_UNDERSCORE
+}
+
+function oracleIsAsciiAlnum(code: number): boolean {
+  return (
+    (code >= ORACLE_DIGIT_0 && code <= ORACLE_DIGIT_9) ||
+    (code >= ORACLE_UPPER_A && code <= ORACLE_UPPER_Z) ||
+    (code >= ORACLE_LOWER_A && code <= ORACLE_LOWER_Z)
+  )
+}
+
+function oracleIsEmailLocalChar(code: number): boolean {
+  return (
+    oracleIsAsciiAlnum(code) ||
+    code === 46 ||
+    code === 45 ||
+    code === ORACLE_UNDERSCORE ||
+    code === 43
+  )
+}
+
+function expectSameCandidates(source: string): void {
+  for (const includeTilde of [false, true]) {
+    for (let index = 0; index <= source.length; index++) {
+      expect(
+        nextAutolinkCandidate(source, index, includeTilde),
+        `index=${index} includeTilde=${includeTilde}`,
+      ).toBe(nextAutolinkCandidateOracle(source, index, includeTilde))
+    }
+  }
+}
+
+describe('流式行内复用', () => {
+  it('裸链接之后的位置不作为稳定前缀', () => {
+    const first = parseBlocks('see https://example.', {
+      closed: false,
+      extensions,
+      streamState: true,
+    })
+    const second = parseBlocks('see https://example.co', {
+      closed: false,
+      extensions,
+      streamState: true,
+      inlineReuse: first.inlineReuse,
+    })
+
+    expect(second.nodes).toMatchObject(blocks('see https://example.co', false))
+  })
+})

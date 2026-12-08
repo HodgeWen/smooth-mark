@@ -1,4 +1,5 @@
 import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
+import type { BlockResume } from './block-bounds'
 import { matchBlockExtension } from './extension'
 import type { ParserExtension } from './extension'
 import type { LinkDefinition } from './link-definition'
@@ -27,9 +28,9 @@ import {
   matchFenceOpening,
   matchListMarker,
 } from './marker'
-import { createContext } from './state'
-import { baseAt } from './state'
-import type { ScanState } from './state'
+import { baseAt, createContext, resetContext } from './state'
+import type { ParseContext, ScanState } from './state'
+import type { InlineReuseHint } from './reuse'
 
 export interface BlockParseOptions {
   /** 文档是否已完整结束；为 false 时末尾活跃块保持 `closed=false`。 */
@@ -42,6 +43,17 @@ export interface BlockParseOptions {
   extensions?: readonly ParserExtension[]
   /** 行内未闭合语法策略；默认 `literal`。 */
   inlineUnclosed?: InlineUnclosedPolicy
+  /** 是否记录流式调度所需的顶层块起点与定义归属；默认 false。 */
+  streamState?: boolean
+  /**
+   * 续解析提示：只重解析活跃容器块末尾的窗口子块，之前的子块直接复用旧节点。
+   * `at` 是被续解析的块在本次解析源码中的行起点。
+   */
+  resume?: BlockResume & { at: number }
+  /** 上一次流式解析各叶子节点的行内复用提示。 */
+  inlineReuse?: readonly InlineReuseHint[] | null
+  /** 复用流式解析上下文；仅流式引擎传入。 */
+  context?: ParseContext
 }
 
 export interface BlockParseResult {
@@ -52,6 +64,8 @@ export interface BlockParseResult {
   definitionOwners: number[]
   /** 顶层各块在输入中的起始偏移，与 `nodes` 一一对应。 */
   starts: number[]
+  /** 各叶子节点的行内复用提示；非流式解析为空数组。 */
+  inlineReuse: InlineReuseHint[]
 }
 
 /**
@@ -61,23 +75,45 @@ export interface BlockParseResult {
  * 容器通过剥离前缀后递归复用扫描器完成嵌套。
  */
 export function parseBlocks(source: string, options: BlockParseOptions = {}): BlockParseResult {
-  const context = createContext(options.decodeEntity, options.extensions, options.inlineUnclosed)
+  const streamState = options.streamState ?? false
+  const context =
+    options.context ??
+    createContext(
+      options.decodeEntity,
+      options.extensions,
+      options.inlineUnclosed,
+      streamState,
+      streamState ? (options.inlineReuse ?? null) : null,
+    )
+  if (options.context !== undefined) {
+    resetContext(context, streamState ? (options.inlineReuse ?? null) : null, streamState)
+  }
   if (options.definitions) {
     for (const definition of options.definitions) {
       if (context.definitions.has(definition.label)) continue
       context.definitions.set(definition.label, definition)
       context.definitionOrder.push(definition)
-      context.definitionOwners.push(0)
+      if (streamState) context.definitionOwners.push(0)
     }
   }
   const nodes: BlockNode[] = []
-  const starts: number[] = []
-  scanBlocks(context, source, options.closed ?? true, nodes, null, null, null, starts)
+  const starts = scanBlocks(
+    context,
+    source,
+    options.closed ?? true,
+    nodes,
+    null,
+    null,
+    null,
+    options.resume ?? null,
+    true,
+  )
   return {
     nodes,
     definitions: context.definitionOrder,
     definitionOwners: context.definitionOwners,
     starts,
+    inlineReuse: context.capturedInlineReuse ?? [],
   }
 }
 
@@ -89,8 +125,9 @@ function scanBlocks(
   loose: ScanState['loose'] = null,
   lazyStarts: Set<number> | null = null,
   lineBases: Map<number, number> | null = null,
-  starts: number[] | null = null,
-): void {
+  resume: (BlockResume & { at: number }) | null = null,
+  root = false,
+): number[] {
   const state: ScanState = {
     context,
     source,
@@ -102,16 +139,21 @@ function scanBlocks(
     consumedBlank: false,
     lineBases,
     lazyStarts,
-    root: starts !== null,
-    starts,
+    root,
+    childStarts: [],
+    resume,
+    resumeAt: resume === null ? 0 : resume.at,
   }
   scanLevel(state)
+  return state.childStarts
 }
 
 function scanLevel(state: ScanState): void {
   const source = state.source
   let start = 0
   while (start < source.length) {
+    // 越过提示目标位置仍未被消费的提示已过期，丢弃以免被后续块误用。
+    if (state.resume !== null && start > state.resumeAt) state.resume = null
     const lineBreak = findLineBreak(source, start)
     const lineEnd = lineContentEnd(source, lineBreak, start)
     const nextStart = nextLineStart(source, lineBreak)
@@ -137,47 +179,87 @@ function scanLevel(state: ScanState): void {
     const contentStart = skipIndent(source, start, lineEnd, 3)
     // 未换行的末行仍可能被后续分片改写，流式状态下保持活跃。
     const lineClosed = state.closed || lineBreak < source.length
-    const heading = matchAtxHeading(source, contentStart, lineEnd)
-    if (heading) {
-      beginBlock(state, start)
-      pushHeading(
-        state,
-        heading.level,
-        source.slice(heading.contentStart, heading.contentEnd),
-        lineClosed,
+    const first = source.charCodeAt(contentStart)
+
+    // 按行首字符只尝试可能命中的块起始，避免普通段落行遍历全部匹配器。
+    if (first === 35) {
+      const heading = matchAtxHeading(source, contentStart, lineEnd)
+      if (heading) {
+        beginBlock(state, start)
+        pushHeading(
+          state,
+          heading.level,
+          source.slice(heading.contentStart, heading.contentEnd),
+          lineClosed,
+        )
+        start = nextStart
+        continue
+      }
+    } else if (first === 96 || first === 126) {
+      const fence = matchFenceOpening(source, contentStart, lineEnd, indent)
+      if (fence) {
+        beginBlock(state, start)
+        start = parseFencedCode(state, fence, nextStart)
+        continue
+      }
+    } else if (first === 42 || first === 45 || first === 95) {
+      if (isThematicBreak(source, contentStart, lineEnd)) {
+        beginBlock(state, start)
+        pushThematicBreak(state, lineClosed)
+        start = nextStart
+        continue
+      }
+      if (first !== 95) {
+        const listMarker = matchListMarker(
+          source,
+          contentStart,
+          lineEnd,
+          indent,
+          baseAt(state, start),
+        )
+        if (listMarker) {
+          beginBlock(state, start)
+          start = parseList(state, start, listMarker, scanBlocks)
+          markConsumedBlank(state)
+          continue
+        }
+      }
+    } else if (first === 43) {
+      const listMarker = matchListMarker(
+        source,
+        contentStart,
+        lineEnd,
+        indent,
+        baseAt(state, start),
       )
-      start = nextStart
-      continue
-    }
-
-    const fence = matchFenceOpening(source, contentStart, lineEnd, indent)
-    if (fence) {
-      beginBlock(state, start)
-      start = parseFencedCode(state, fence, nextStart)
-      continue
-    }
-
-    if (isThematicBreak(source, contentStart, lineEnd)) {
-      beginBlock(state, start)
-      pushThematicBreak(state, lineClosed)
-      start = nextStart
-      continue
-    }
-
-    if (
-      matchBlockquoteMarker(source, contentStart, lineEnd, indent, baseAt(state, start)) !== null
-    ) {
-      beginBlock(state, start)
-      start = parseBlockquote(state, start, scanBlocks)
-      continue
-    }
-
-    const listMarker = matchListMarker(source, contentStart, lineEnd, indent, baseAt(state, start))
-    if (listMarker) {
-      beginBlock(state, start)
-      start = parseList(state, start, listMarker, scanBlocks)
-      markConsumedBlank(state)
-      continue
+      if (listMarker) {
+        beginBlock(state, start)
+        start = parseList(state, start, listMarker, scanBlocks)
+        markConsumedBlank(state)
+        continue
+      }
+    } else if (first === 62) {
+      if (
+        matchBlockquoteMarker(source, contentStart, lineEnd, indent, baseAt(state, start)) !== null
+      ) {
+        beginBlock(state, start)
+        start = parseBlockquote(state, start, scanBlocks)
+        continue
+      }
+    } else if (first >= 48 && first <= 57) {
+      const listMarker = matchListMarker(
+        source,
+        contentStart,
+        lineEnd,
+        indent,
+        baseAt(state, start),
+      )
+      if (listMarker) {
+        beginBlock(state, start)
+        start = parseList(state, start, listMarker, scanBlocks)
+        markConsumedBlank(state)
+        continue
+      }
     }
 
     if (state.context.extensions.length > 0) {
@@ -204,11 +286,12 @@ function scanLevel(state: ScanState): void {
   }
 }
 
-/** 根级记录顶层块起点，并标记块内定义的归属；嵌套扫描沿用外层归属。 */
+/** 记录本层子块起点；根级另外标记块内定义的归属，嵌套扫描沿用外层归属。 */
 function beginBlock(state: ScanState, start: number): void {
-  if (!state.root || state.starts === null) return
-  state.context.definitionOwner = state.nodes.length + 1
-  state.starts.push(start)
+  if (state.root && state.context.trackStreamState) {
+    state.context.definitionOwner = state.nodes.length + 1
+  }
+  state.childStarts.push(start)
 }
 
 /** 子块消费掉的尾部空行提升为父级的空行分隔信号。 */

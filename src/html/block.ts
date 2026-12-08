@@ -92,6 +92,7 @@ interface HtmlBlockOpening {
  * `value` 为块源码原文，不做任何解析、解码或消毒。
  */
 export const htmlBlock: BlockExtension = {
+  triggers: '<',
   canStart(state, start, lineEnd) {
     return matchHtmlBlockOpening(state.source, start, lineEnd) !== null
   },

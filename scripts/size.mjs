@@ -1,121 +1,131 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
-const baseBudget = 12 * 1024
-const fullBudget = 18 * 1024
+const entry = join(dist, 'index.js')
 
-/** 可选语法实现独有的字符串标记；基础产物中出现即说明未被摇掉。 */
+const baseBudget = 18.5 * 1024
+const gfmBudget = 20.5 * 1024
+const fullBudget = 23 * 1024
+const packageBudget = 22 * 1024
+
+/** 可选语法实现独有的字符串标记；消费者基础产物中出现即说明未被摇掉。 */
 const optionalMarkers = {
-  gfm: 'www.',
+  gfm: 'http://',
   html: '<![CDATA[',
   container: ':::',
 }
-const optionalChunks = /^(?:gfm|math|html|container)-.*\.js$/
 
-function listJavaScript(dir) {
-  const files = []
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name)
-    if (statSync(path).isDirectory()) files.push(...listJavaScript(path))
-    else if (name.endsWith('.js')) files.push(path)
-  }
-  return files
-}
+/** 数学模块独有：精确的 `$` 字符串字面量。 */
+const quotedDollar = new RegExp('(["\'`])\\$\\1')
 
-/** 解析产物中的相对静态导入，返回去重后的完整依赖图。 */
-function collectGraph(entry) {
-  const seen = new Set()
-  const pending = [resolve(entry)]
-  while (pending.length > 0) {
-    const file = pending.pop()
-    if (seen.has(file)) continue
-    seen.add(file)
-    const source = readFileSync(file, 'utf8')
-    for (const match of source.matchAll(/["'](\.{1,2}\/[^"']+\.js)["']/g)) {
-      pending.push(resolve(dirname(file), match[1]))
-    }
-  }
-  return [...seen].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-}
-
-function gzipBytes(file) {
-  return gzipSync(readFileSync(file), { level: 9 }).byteLength
-}
-
-function product(entry) {
-  const files = collectGraph(entry)
-  // 网络按文件独立 gzip 传输，产物体积按各依赖文件之和统计。
-  const size = files.reduce((total, file) => total + gzipBytes(file), 0)
-  const content = files.map((file) => readFileSync(file, 'utf8')).join('\n')
-  const bundledSize = gzipSync(content, { level: 9 }).byteLength
-  return { entry, files, size, bundledSize, content }
+const fixtures = {
+  base: `
+import { createMarkdownEngine } from ${JSON.stringify(entry)}
+const engine = createMarkdownEngine()
+engine.write('# hi\\n\\nbody')
+engine.end()
+if (engine.nodes.length === 0) throw new Error('empty')
+`,
+  gfm: `
+import { createMarkdownEngine, gfm } from ${JSON.stringify(entry)}
+const engine = createMarkdownEngine({ extensions: [gfm()] })
+engine.write('~~x~~ https://example.com')
+engine.end()
+if (engine.nodes.length === 0) throw new Error('empty')
+`,
+  all: `
+import { createMarkdownEngine, gfm, math, html, container } from ${JSON.stringify(entry)}
+const engine = createMarkdownEngine({ extensions: [gfm(), math(), html(), container()] })
+engine.write('# hi\\n\\n$$x$$\\n\\n<div>x</div>\\n\\n::: note\\nbody\\n:::')
+engine.end()
+if (engine.nodes.length === 0) throw new Error('empty')
+`,
 }
 
 function format(bytes) {
   return `${(bytes / 1024).toFixed(2)} KB`
 }
 
-function report(label, result) {
-  console.log(
-    `${label}: ${format(result.size)} gzip（${result.files.length} 个文件，合并后 ${format(result.bundledSize)}）`,
-  )
-  for (const file of result.files) {
-    console.log(`  ${format(gzipBytes(file)).padStart(9)}  ${relative(root, file)}`)
+async function bundleFixture(directory, name, source) {
+  const entryPath = join(directory, `${name}.js`)
+  const outdir = join(directory, `out-${name}`)
+  writeFileSync(entryPath, source)
+  const result = await Bun.build({
+    entrypoints: [entryPath],
+    outdir,
+    target: 'browser',
+    minify: true,
+    sourcemap: 'none',
+  })
+  if (!result.success) {
+    throw new Error(`消费者 ${name} 产物构建失败：${result.logs.join('\n')}`)
+  }
+  const output = readFileSync(join(outdir, `${name}.js`))
+  return {
+    name,
+    raw: output.byteLength,
+    gzip: gzipSync(output, { level: 9 }).byteLength,
+    source: output.toString('utf8'),
   }
 }
 
-const jsFiles = listJavaScript(dist)
-if (jsFiles.length === 0) {
+if (!(await Bun.file(entry).exists())) {
   console.error('dist 中没有 JS 产物，请先运行 vp pack')
   process.exit(1)
 }
 
-const base = product(join(dist, 'index.js'))
-const full = product(join(dist, 'full.js'))
+const directory = mkdtempSync(join(tmpdir(), 'smoth-mark-size-'))
+try {
+  const results = {}
+  for (const [name, source] of Object.entries(fixtures)) {
+    results[name] = await bundleFixture(directory, name, source)
+  }
 
-report('基础语法', base)
-report('全功能', full)
+  const published = gzipSync(readFileSync(entry), { level: 9 }).byteLength
+  const { base, gfm, all } = results
+  console.log('消费者 tree-shaken 产物（Bun/esbuild 浏览器构建）：')
+  for (const result of [base, gfm, all]) {
+    console.log(
+      `  ${result.name.padEnd(5)} ${format(result.gzip).padStart(8)} gzip（${format(result.raw)} raw）`,
+    )
+  }
+  console.log(`发布产物 dist/index.js：${format(published)} gzip`)
 
-const leaked = Object.entries(optionalMarkers).filter(([, marker]) => base.content.includes(marker))
-if (leaked.length > 0) {
-  console.error(`基础产物包含可选语法标记：${leaked.map(([name]) => name).join('、')}`)
-  process.exit(1)
-}
-const leakedChunks = base.files.filter((file) => optionalChunks.test(relative(dist, file)))
-if (leakedChunks.length > 0) {
-  console.error(
-    `基础产物包含可选语法块：${leakedChunks.map((file) => relative(root, file)).join('、')}`,
+  const leaked = Object.entries(optionalMarkers).filter(([, marker]) =>
+    base.source.includes(marker),
   )
-  process.exit(1)
+  if (quotedDollar.test(base.source)) leaked.push(['math', '$'])
+  if (leaked.length > 0) {
+    console.error(`基础消费者产物包含可选语法标记：${leaked.map(([name]) => name).join('、')}`)
+    process.exit(1)
+  }
+  if (!(base.gzip < gfm.gzip && gfm.gzip < all.gzip)) {
+    console.error('消费者产物未按语法规模递增')
+    process.exit(1)
+  }
+  const budgets = [
+    ['基础', base.gzip, baseBudget],
+    ['GFM', gfm.gzip, gfmBudget],
+    ['全功能', all.gzip, fullBudget],
+  ]
+  for (const [label, size, budget] of budgets) {
+    if (size > budget) {
+      console.error(`${label}消费者产物 ${format(size)} gzip 超过预算 ${format(budget)}`)
+      process.exit(1)
+    }
+  }
+  if (published > packageBudget) {
+    console.error(`发布产物 ${format(published)} gzip 超过预算 ${format(packageBudget)}`)
+    process.exit(1)
+  }
+  console.log(
+    `产物满足预算：基础 ${format(baseBudget)}、GFM ${format(gfmBudget)}、全功能 ${format(fullBudget)}、发布 ${format(packageBudget)} gzip`,
+  )
+} finally {
+  rmSync(directory, { recursive: true, force: true })
 }
-const missing = Object.entries(optionalMarkers).filter(
-  ([, marker]) => !full.content.includes(marker),
-)
-if (missing.length > 0) {
-  console.error(`全功能产物缺少可选语法标记：${missing.map(([name]) => name).join('、')}`)
-  process.exit(1)
-}
-const missingChunks = ['gfm', 'math', 'html', 'container'].filter(
-  (name) => !full.files.some((file) => relative(dist, file).startsWith(`${name}-`)),
-)
-if (missingChunks.length > 0) {
-  console.error(`全功能产物缺少可选语法块：${missingChunks.join('、')}`)
-  process.exit(1)
-}
-if (base.size >= full.size) {
-  console.error('基础语法产物未小于全功能产物')
-  process.exit(1)
-}
-if (base.size > baseBudget) {
-  console.error(`基础语法 ESM 产物 ${format(base.size)} gzip 超过预算 ${format(baseBudget)}`)
-  process.exit(1)
-}
-if (full.size > fullBudget) {
-  console.error(`全功能 ESM 产物 ${format(full.size)} gzip 超过预算 ${format(fullBudget)}`)
-  process.exit(1)
-}
-console.log(`产物满足预算：基础 ${format(baseBudget)}、全功能 ${format(fullBudget)} gzip`)

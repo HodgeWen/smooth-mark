@@ -1,6 +1,8 @@
 import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
+  createMarkdownRenderer,
+  parseMarkdown,
   type HtmlBlockNode,
   type HtmlInlineNode,
   type MarkdownNode,
@@ -247,7 +249,7 @@ describe('数学与 HTML 分片一致性', () => {
   ]
   const chunkSizes = [1, 2, 3, 4, 7, 16]
 
-  it('固定 1/2/3/4/7/16 字符切分与一次性 update 一致', () => {
+  it('固定 1/2/3/4/7/16 字符切分与 parseMarkdown 一致', () => {
     for (const source of documents) {
       const reference = normalize(oneShot(source))
       for (const size of chunkSizes) {
@@ -256,7 +258,7 @@ describe('数学与 HTML 分片一致性', () => {
     }
   })
 
-  it('≥100 组固定种子随机切分与一次性 update 一致', () => {
+  it('≥100 组固定种子随机切分与 parseMarkdown 一致', () => {
     for (const [documentIndex, source] of documents.entries()) {
       const reference = normalize(oneShot(source))
       for (let group = 0; group < 120; group++) {
@@ -269,17 +271,17 @@ describe('数学与 HTML 分片一致性', () => {
 
 describe('数学与 HTML 渲染分发', () => {
   it('默认兜底把原始内容交给 text 渲染函数', () => {
-    const engine = createMarkdownEngine<string>({
-      extensions,
+    const renderer = createMarkdownRenderer<string>({
       renderer: { text: (node) => [node.value] },
     })
-    engine.update('$x$\n\n$$\ny\n$$\n\n<!-- c -->\n\ntext <b>c</b>\n')
-    expect(engine.render()).toEqual(['x', 'y', '<!-- c -->\n', 'text ', '<b>', 'c', '</b>'])
+    const nodes = parseMarkdown('$x$\n\n$$\ny\n$$\n\n<!-- c -->\n\ntext <b>c</b>\n', {
+      extensions,
+    })
+    expect(renderer.render(nodes)).toEqual(['x', 'y', '<!-- c -->\n', 'text ', '<b>', 'c', '</b>'])
   })
 
   it('新节点类型可路由到渲染函数', () => {
-    const engine = createMarkdownEngine<string>({
-      extensions,
+    const renderer = createMarkdownRenderer<string>({
       renderer: {
         mathInline: (node) => [`mathInline:${node.value}`],
         mathBlock: (node) => [`mathBlock:${node.value}`],
@@ -288,8 +290,8 @@ describe('数学与 HTML 渲染分发', () => {
         text: (node) => [node.value],
       },
     })
-    engine.update('$x$ <b>i</b>\n\n$$\ny\n$$\n\n<!-- c -->\n')
-    expect(engine.render()).toEqual([
+    const nodes = parseMarkdown('$x$ <b>i</b>\n\n$$\ny\n$$\n\n<!-- c -->\n', { extensions })
+    expect(renderer.render(nodes)).toEqual([
       'mathInline:x',
       ' ',
       'htmlInline:<b>',
@@ -334,9 +336,7 @@ describe('可选扩展隔离', () => {
 })
 
 function oneShot(source: string): readonly MarkdownNode[] {
-  const engine = createMarkdownEngine({ extensions })
-  engine.update(source)
-  return engine.nodes
+  return parseMarkdown(source, { extensions })
 }
 
 function streamed(source: string, nextSize: () => number): readonly MarkdownNode[] {

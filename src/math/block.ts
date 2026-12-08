@@ -18,6 +18,7 @@ const CHAR_BACKSLASH = 92
  * 转义 `\$` 不参与闭合判定。未闭合时持续累积，`closed` 由流式状态决定。
  */
 export const mathBlock: BlockExtension = {
+  triggers: '$',
   canStart(state, start, lineEnd) {
     const source = state.source
     if (!isMathOpening(source, start, lineEnd)) return false

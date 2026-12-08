@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
+  parseMarkdown,
   type BlockNode,
   type MarkdownNode,
   type MarkdownNodeType,
@@ -57,13 +58,13 @@ describe('行内未闭合字面量模式', () => {
     expect(firstConstruct(engine.nodes)).toBeUndefined()
   })
 
-  it('默认模式与显式 literal 的完整解析结果一致', () => {
+  it('全量解析与显式 literal 的完整解析结果一致', () => {
     const source = 'a **bold** `code` ~~gone~~ $x$ z'
-    const byDefault = createMarkdownEngine({ extensions })
-    byDefault.update(source)
+    const byDefault = parseMarkdown(source, { extensions })
     const literal = createMarkdownEngine({ extensions, inlineUnclosed: 'literal' })
-    literal.update(source)
-    expect(normalize(literal.nodes)).toEqual(normalize(byDefault.nodes))
+    literal.write(source)
+    literal.end()
+    expect(normalize(literal.nodes)).toEqual(normalize(byDefault))
   })
 })
 
@@ -71,7 +72,8 @@ describe('行内未闭合乐观补全', () => {
   it('未闭合构造按缓冲区末尾补全，闭合后类型与内容不反转', () => {
     for (const item of cases) {
       const reference = createMarkdownEngine({ extensions, inlineUnclosed: 'optimistic' })
-      reference.update(item.text)
+      reference.write(item.text)
+      reference.end()
       const expected = firstConstruct(reference.nodes)
       expect(expected?.type).toBe(item.type)
       expect(contentText(expected!)).toBe(item.content)
@@ -205,7 +207,8 @@ describe('行内未闭合乐观补全', () => {
 
     for (const { text, type } of targets) {
       const reference = createMarkdownEngine({ extensions, inlineUnclosed: 'optimistic' })
-      reference.update(text)
+      reference.write(text)
+      reference.end()
       const expected = firstConstruct(reference.nodes)
       expect(expected?.type).toBe(type)
       const finalDestination = (expected as { destination: string }).destination
@@ -307,14 +310,13 @@ describe('行内未闭合乐观补全', () => {
       '> **quoted** and `code`\n\n- ~~item~~',
     ]
     for (const document of documents) {
-      const reference = createMarkdownEngine({ extensions })
-      reference.update(document)
+      const reference = parseMarkdown(document, { extensions })
       const streamed = createMarkdownEngine({ extensions, inlineUnclosed: 'optimistic' })
       for (let end = 1; end <= document.length; end++) {
         streamed.write(document[end - 1]!)
       }
       streamed.end()
-      expect(normalize(streamed.nodes)).toEqual(normalize(reference.nodes))
+      expect(normalize(streamed.nodes)).toEqual(normalize(reference))
     }
   })
 })

@@ -1,4 +1,5 @@
 import type { TableAlignment, TableCellNode, TableNode, TableRowNode } from '../model'
+import { setBlockBounds, takeBlockResume } from '../parser/block-bounds'
 import type { BlockExtension } from '../parser/extension'
 import { parseInline } from '../parser/inline'
 import {
@@ -41,6 +42,8 @@ interface TableOpening {
  * 仅最后一行未换行的正文保持活跃，流式重算由通用节点对账沿用原引用。
  */
 export const tableBlock: BlockExtension = {
+  triggers: '|',
+  triggerAnywhere: true,
   canStart(state, start, lineEnd, nextStart) {
     return matchTableOpening(state, start, lineEnd, nextStart) !== null
   },
@@ -49,6 +52,13 @@ export const tableBlock: BlockExtension = {
     if (opening === null) return nextStart
 
     const source = state.source
+    // beginBlock 记录的是行起点，此处 start 已剥离行首缩进，回退同行空白得到行起点。
+    let blockStart = start
+    while (blockStart > 0 && isSpaceOrTab(source.charCodeAt(blockStart - 1))) blockStart--
+    const hinted = blockStart === state.resumeAt ? takeBlockResume<TableNode>(state, 'table') : null
+    // 表头行永远位于复用前缀里，窗口不可能从表头开始。
+    const resume = hinted !== null && hinted.from >= 1 ? hinted : null
+
     const node: TableNode = {
       id: state.context.nextId++,
       version: 0,
@@ -57,9 +67,21 @@ export const tableBlock: BlockExtension = {
       align: opening.align,
       children: [],
     }
-    node.children.push(createRow(state, opening.header, opening.align, true, true))
-
-    let lineStart = opening.bodyStart
+    let childStarts: number[]
+    let lineStart: number
+    let shift = 0
+    if (resume === null) {
+      childStarts = [blockStart]
+      lineStart = opening.bodyStart
+      node.children.push(createRow(state, opening.header, opening.align, true, true))
+    } else {
+      // 窗口首行的续解析源码起点 = 真实偏移 − 平移量，恰好是两行 opening 之后。
+      shift = resume.shift
+      childStarts = resume.childStarts
+      lineStart = childStarts[resume.from] - shift
+      node.children = resume.node.children.slice(0, resume.from)
+      childStarts.length = resume.from
+    }
     let closed = state.closed
     while (lineStart < source.length) {
       const lineBreak = findLineBreak(source, lineStart)
@@ -76,11 +98,13 @@ export const tableBlock: BlockExtension = {
       const contentStart = skipIndent(source, lineStart, lineEnd, 3)
       const cells = splitRow(source, contentStart, lineEnd)
       const rowClosed = state.closed || lineBreak < source.length
+      childStarts.push(lineStart + shift)
       node.children.push(createRow(state, cells, opening.align, false, rowClosed))
       lineStart = nextStart
     }
 
     node.closed = closed
+    setBlockBounds(node, childStarts)
     state.nodes.push(node)
     return lineStart
   },
@@ -133,6 +157,7 @@ function createRow(
       align: cellAlign,
       children: parseInline(unescapePipes(trimSpace(cells[index] ?? '')), state.context, {
         closed,
+        streamReuse: state.context.trackStreamState,
       }),
     })
   }

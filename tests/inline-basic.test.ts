@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { parseBlocks, parseInline, createContext } from '../src/parser'
-import { createMarkdownEngine, type Renderer } from '../src/index'
+import { createMarkdownRenderer, parseMarkdown, type Renderer } from '../src/index'
 
 function inline(source: string, closed = true) {
   return parseInline(source, createContext(), { closed })
@@ -264,10 +264,10 @@ describe('块级接入与闭合状态', () => {
       codeSpan: (node) => [`<code>${node.value}</code>`],
       text: (node) => [node.value],
     }
-    const engine = createMarkdownEngine<string>({ renderer, decodeEntity: () => 'Y' })
-    engine.update('**a** *b* `c` &custom;')
+    const nodes = parseMarkdown('**a** *b* `c` &custom;', { decodeEntity: () => 'Y' })
+    const shared = createMarkdownRenderer<string>({ renderer })
 
-    expect(engine.render()).toEqual([
+    expect(shared.render(nodes)).toEqual([
       '<strong>',
       'a',
       '</strong>',

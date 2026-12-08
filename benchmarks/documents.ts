@@ -74,6 +74,67 @@ export interface FreezeScenario {
   readonly build: (units: number) => string
 }
 
+/** 长活跃块场景：单元不断追加进同一个未闭合块，用于暴露对活跃块长度的二次方开销。 */
+export interface LongBlockScenario {
+  readonly name: string
+  /** 一个单元的展示名，如「行」「句」。 */
+  readonly unit: string
+  /** 基准规模；对比规模为其 2 倍，2N 规模文本约 100–200 KB。 */
+  readonly units: number
+  readonly build: (units: number) => string
+}
+
+export const longBlockScenarios: readonly LongBlockScenario[] = [
+  {
+    name: '长围栏代码块',
+    unit: '行',
+    units: 1000,
+    build(units) {
+      let body = '```ts\n'
+      for (let index = 1; index <= units; index++) {
+        body += `  const value${index} = transform(compute(${index}, ${index})) // step ${index}\n`
+      }
+      return `${body}\`\`\`\n\n`
+    },
+  },
+  {
+    name: '长平铺列表',
+    unit: '项',
+    units: 1000,
+    build(units) {
+      let body = ''
+      for (let index = 1; index <= units; index++) {
+        body += `- item **${index}** keeps \`code ${index}\` and [link](https://example.com/item/${index})\n`
+      }
+      return `${body}\n`
+    },
+  },
+  {
+    name: '长自定义容器',
+    unit: '个段落',
+    units: 500,
+    build(units) {
+      let body = '::: thinking\n'
+      for (let index = 1; index <= units; index++) {
+        body += `Paragraph **${index}** weighs \`topic ${index}\` and keeps the running summary **current** for review.\n\n`
+      }
+      return `${body}:::\n\n`
+    },
+  },
+  {
+    name: '长自然段落',
+    unit: '句',
+    units: 1000,
+    build(units) {
+      const sentences: string[] = []
+      for (let index = 1; index <= units; index++) {
+        sentences.push(`Sentence ${index} reads a chunk, updates state, and stores the value.`)
+      }
+      return `${sentences.join(' ')}\n\n`
+    },
+  },
+]
+
 export const freezeScenarios: readonly FreezeScenario[] = [
   {
     name: '长思考块',

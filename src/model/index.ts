@@ -31,5 +31,13 @@ export type {
   TextNode,
   ThematicBreakNode,
 } from './node'
-export type { DecodeEntity, EngineOptions, InlineUnclosedPolicy, MarkdownEngine } from './engine'
+export type {
+  DecodeEntity,
+  EngineOptions,
+  InlineUnclosedPolicy,
+  MarkdownEngine,
+  MarkdownRenderer,
+  ParseOptions,
+  RenderOptions,
+} from './engine'
 export type { FallbackRenderer, RenderContext, RenderFunction, Renderer } from './renderer'

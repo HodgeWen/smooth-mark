@@ -23,6 +23,7 @@ import {
   matchSetextUnderline,
 } from './marker'
 import type { ScanState } from './state'
+import { setNodeSource } from './node-source'
 import { baseAt } from './state'
 
 /** 段落是流式的活跃叶，其行内容需由后续行扫描继续填充。 */
@@ -33,7 +34,7 @@ export function parseParagraph(
   firstNextStart: number,
 ): number {
   const source = state.source
-  let text = source.slice(skipWhitespace(source, start, firstLineEnd), firstLineEnd)
+  const parts = [source.slice(skipWhitespace(source, start, firstLineEnd), firstLineEnd)]
   let lineStart = firstNextStart
 
   while (lineStart < source.length) {
@@ -42,13 +43,13 @@ export function parseParagraph(
     const nextStart = nextLineStart(source, lineBreak)
 
     if (isBlankLine(source, lineStart, lineEnd)) {
-      pushParagraph(state, text, true)
+      pushParagraph(state, parts.join(''), true)
       return lineStart
     }
 
     // 惰性续行按定义只能是段落文本，不能重新解释为任何新块或 Setext。
     if (state.lazyStarts?.has(lineStart)) {
-      text += '\n' + source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
+      parts.push('\n', source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd))
       lineStart = nextStart
       continue
     }
@@ -61,12 +62,17 @@ export function parseParagraph(
         state.context.extensions.length > 0 &&
         matchBlockExtension(state, contentStart, lineEnd, nextStart) !== null
       ) {
-        pushParagraph(state, text, true)
+        pushParagraph(state, parts.join(''), true)
         return lineStart
       }
       const setextLevel = matchSetextUnderline(source, contentStart, lineEnd)
       if (setextLevel !== 0) {
-        pushHeading(state, setextLevel, trimSpace(text), state.closed || lineBreak < source.length)
+        pushHeading(
+          state,
+          setextLevel,
+          trimSpace(parts.join('')),
+          state.closed || lineBreak < source.length,
+        )
         return nextStart
       }
       if (
@@ -75,22 +81,22 @@ export function parseParagraph(
         isThematicBreak(source, contentStart, lineEnd) ||
         isContainerInterrupt(source, contentStart, lineEnd, indent, baseAt(state, lineStart))
       ) {
-        pushParagraph(state, text, true)
+        pushParagraph(state, parts.join(''), true)
         return lineStart
       }
     }
 
-    text += '\n' + source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
+    parts.push('\n', source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd))
     lineStart = nextStart
   }
 
-  pushParagraph(state, text, state.closed)
+  pushParagraph(state, parts.join(''), state.closed)
   return source.length
 }
 
 export function parseFencedCode(state: ScanState, opening: FenceOpening, start: number): number {
   const source = state.source
-  let value = ''
+  const parts: string[] = []
   let lineStart = start
   let closed = state.closed
 
@@ -118,17 +124,18 @@ export function parseFencedCode(state: ScanState, opening: FenceOpening, start: 
         : null
     if (contentIndex) {
       const residual = contentIndex.column - opening.indent
-      value +=
+      parts.push(
         (residual > 0 ? ' '.repeat(residual) : '') +
-        source.slice(contentIndex.start, lineEnd) +
-        '\n'
+          source.slice(contentIndex.start, lineEnd) +
+          '\n',
+      )
     } else {
-      value += source.slice(lineStart, lineEnd) + '\n'
+      parts.push(source.slice(lineStart, lineEnd) + '\n')
     }
     lineStart = nextStart
   }
 
-  pushCodeBlock(state, value, opening.info, true, closed)
+  pushCodeBlock(state, parts.join(''), opening.info, true, closed)
   return lineStart
 }
 
@@ -182,7 +189,10 @@ export function pushHeading(
     closed,
     type: 'heading',
     level,
-    children: parseInline(value, state.context, { closed }),
+    children: parseInline(value, state.context, {
+      closed,
+      streamReuse: state.context.trackStreamState,
+    }),
   }
   state.nodes.push(node)
 }
@@ -193,8 +203,12 @@ export function pushParagraph(state: ScanState, value: string, closed: boolean):
     version: 0,
     closed,
     type: 'paragraph',
-    children: parseInline(value, state.context, { closed }),
+    children: parseInline(value, state.context, {
+      closed,
+      streamReuse: state.context.trackStreamState,
+    }),
   }
+  if (state.context.trackStreamState) setNodeSource(node, value)
   state.nodes.push(node)
 }
 
@@ -231,5 +245,7 @@ export function registerDefinition(state: ScanState, definition: LinkDefinition)
   if (state.context.definitions.has(definition.label)) return
   state.context.definitions.set(definition.label, definition)
   state.context.definitionOrder.push(definition)
-  state.context.definitionOwners.push(state.context.definitionOwner)
+  if (state.context.trackStreamState) {
+    state.context.definitionOwners.push(state.context.definitionOwner)
+  }
 }

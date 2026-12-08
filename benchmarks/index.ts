@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import { marked } from 'marked'
-import { container, createMarkdownEngine, gfm, html, math } from '../src/full'
+import { container, createMarkdownEngine, gfm, html, math, parseMarkdown } from '../src/index'
 import { createBenchmarkDocument, type BenchmarkDocument } from './documents'
 import { runFreezeBenchmark } from './freeze'
 import { distribution, formatDuration, formatSpeedup, median, now } from './timing'
@@ -37,8 +37,7 @@ const parsers: readonly { name: string; parse: (source: string) => void }[] = [
   {
     name: 'smoth-mark',
     parse(source) {
-      const engine = createEngine()
-      engine.update(source)
+      parseMarkdown(source, { extensions })
     },
   },
   { name: 'marked', parse: markedParser },
@@ -46,7 +45,7 @@ const parsers: readonly { name: string; parse: (source: string) => void }[] = [
 ]
 
 function measureOneShot(parse: (source: string) => void, source: string): number {
-  for (let index = 0; index < 3; index++) parse(source)
+  for (let index = 0; index < 10; index++) parse(source)
   const samples: number[] = []
   for (let index = 0; index < oneShotIterations; index++) {
     const start = now()
@@ -106,11 +105,15 @@ function report(document: BenchmarkDocument): boolean {
   }))
   const baseline = oneShot[0]?.milliseconds ?? 0
   for (const result of oneShot) {
-    const speedup =
-      result.name === 'smoth-mark'
-        ? ''
-        : `，smoth-mark 领先 ${formatSpeedup(result.milliseconds, baseline)}`
-    console.log(`  ${result.name.padEnd(12)} ${formatDuration(result.milliseconds)}${speedup}`)
+    let relative = ''
+    if (result.name !== 'smoth-mark') {
+      const ratio = result.milliseconds / baseline
+      relative =
+        ratio >= 1
+          ? `，smoth-mark 领先 ${formatSpeedup(result.milliseconds, baseline)}`
+          : `，smoth-mark 慢 ${(1 / ratio).toFixed(1)}×`
+    }
+    console.log(`  ${result.name.padEnd(12)} ${formatDuration(result.milliseconds)}${relative}`)
   }
 
   const streaming = chunkSizes.map((size) => measureStreaming(document.text, size))
@@ -134,16 +137,62 @@ function report(document: BenchmarkDocument): boolean {
   return passed
 }
 
+interface RenderResult {
+  readonly callsPerWrite: number
+  readonly p50: number
+}
+
+/** 验证渲染缓存：写入活跃尾部时，已闭合文档不应产生额外的渲染函数调用。 */
+function measureRender(bytes: number): RenderResult {
+  const document = createBenchmarkDocument(bytes)
+  let calls = 0
+  const engine = createMarkdownEngine({
+    extensions,
+    renderer: {
+      text: (node) => {
+        calls++
+        return [node.value]
+      },
+    },
+  })
+  engine.write(document.text)
+  engine.end()
+  engine.render()
+
+  const before = calls
+  const samples: number[] = []
+  for (let index = 0; index < 200; index++) {
+    const start = now()
+    engine.write('x')
+    for (const node of engine.changes) engine.renderNode(node)
+    samples.push(now() - start)
+  }
+  return { callsPerWrite: (calls - before) / 200, p50: median(samples) }
+}
+
+function runRenderBenchmark(): boolean {
+  console.log('\n## 渲染缓存随文档增长')
+  const small = measureRender(10 * 1024)
+  const large = measureRender(50 * 1024)
+  const passed = small.callsPerWrite === large.callsPerWrite
+  console.log(
+    `- 10 KB → 50 KB：每次写入渲染函数调用 ${small.callsPerWrite} → ${large.callsPerWrite}；` +
+      `p50 ${formatDuration(small.p50)} → ${formatDuration(large.p50)}；${passed ? 'PASS' : 'FAIL'}`,
+  )
+  return passed
+}
+
 console.log('smoth-mark 性能基准（基础 + GFM + 数学 + HTML + 自定义容器）')
 const performancePassed = documents.every((document) => report(document))
 const freezePassed = runFreezeBenchmark()
+const renderPassed = runRenderBenchmark()
 
 console.log('')
 console.log(
-  `性能基准：${performancePassed ? 'PASS' : 'FAIL'}；冻结复杂度：${freezePassed ? 'PASS' : 'FAIL'}`,
+  `性能基准：${performancePassed ? 'PASS' : 'FAIL'}；冻结复杂度：${freezePassed ? 'PASS' : 'FAIL'}；渲染缓存：${renderPassed ? 'PASS' : 'FAIL'}`,
 )
-if (!performancePassed || !freezePassed) {
+if (!performancePassed || !freezePassed || !renderPassed) {
   throw new Error(
-    '性能基准未通过：流式累计需 ≥10× 领先，且闭合后单次 write 开销不得随已闭合长度增长',
+    '性能基准未通过：流式累计需 ≥10× 领先，闭合后单次 write 需重算节点数恒定且 p50 耗时比 ≤ 3，渲染调用不得随已闭合长度增长',
   )
 }

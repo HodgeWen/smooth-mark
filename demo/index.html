@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>smoth-mark · 流式解析演示</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">smoth-mark</span>
+        <span class="brand-tag">streaming playground</span>
+      </div>
+      <div class="controls">
+        <label class="control">
+          <span>策略</span>
+          <select id="policy">
+            <option value="optimistic" selected>optimistic · 防闪烁</option>
+            <option value="literal">literal · 字面量</option>
+          </select>
+        </label>
+        <label class="control">
+          <span>速度</span>
+          <select id="speed">
+            <option value="72">慢</option>
+            <option value="28" selected>正常</option>
+            <option value="10">快</option>
+          </select>
+        </label>
+        <button id="play" class="button button-primary" type="button">▶ 流式播放</button>
+        <button id="once" class="button" type="button">⚡ 一次性</button>
+        <button id="reset" class="button" type="button">↺ 重置</button>
+        <a class="button button-ghost" href="./nodes.html">◈ 节点画廊</a>
+        <a class="button button-ghost" href="./bench.html">⚡ 性能基准</a>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel">
+        <div class="panel-head">
+          <span>Markdown 输入</span>
+          <span id="status" class="muted">就绪</span>
+        </div>
+        <div class="progress"><i id="progress-bar"></i></div>
+        <textarea id="source" spellcheck="false" aria-label="Markdown 输入"></textarea>
+        <div class="stats" id="stats">
+          <span class="stat"><b id="stat-chunks">0</b><i>分片</i></span>
+          <span class="stat"><b id="stat-total">0</b><i>节点</i></span>
+          <span class="stat"><b id="stat-active">0</b><i>活跃</i></span>
+          <span class="stat"><b id="stat-reparsed">0</b><i>重算</i></span>
+          <span class="stat"><b id="stat-updated">0</b><i>更新块</i></span>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span>渲染结果</span>
+          <span id="latency" class="muted">—</span>
+        </div>
+        <article id="preview" class="markdown-body">
+          <p class="placeholder">点击「流式播放」，查看 4～16 字符分片下的增量解析效果。</p>
+        </article>
+      </section>
+    </main>
+
+    <script type="text/plain" id="sample">
+      # smoth-mark
+
+      超轻量、零依赖的 **流式 Markdown 引擎**。解析与渲染分离，下面这页的 HTML 全部来自一个 `Renderer<string>`。
+
+      > 已闭合的块会被冻结，流式追加只重算最右侧的活跃路径。
+      >
+      > - 引用里可以嵌套列表
+      > - 也支持懒续行
+      > - 以及 `inline code`
+
+      ::: thinking
+      正在思考：怎样证明流式不会闪烁？
+
+      1. 已闭合节点保持同一引用、`version` 不变
+      2. 行内未闭合语法开启 `optimistic` 后提前补全
+      3. 任意 4–16 字符分片与全量解析结果一致
+      :::
+
+      ## GFM 能力
+
+      | 能力 | 状态 | 说明 |
+      | :--- | :---: | ---: |
+      | 表格 | ✅ | GFM |
+      | 任务列表 | ✅ | `- [x]` |
+      | 删除线 | ✅ | ~~旧方案~~ |
+      | 自动链接 | ✅ | https://example.com |
+
+      - [x] 活跃右脊柱冻结
+      - [x] 任意分片一致性
+      - [ ] 你的下一个想法
+
+      ```ts
+      const engine = createMarkdownEngine<string>({ renderer })
+      engine.write('## 你好')
+      engine.end()
+
+      console.log(engine.render().join(''))
+      ```
+
+      行内数学 $E = mc^2$，块级公式：
+
+      $$
+      \int_0^1 x^2 \, dx = \frac{1}{3}
+      $$
+
+      <details>
+      <summary>原始 HTML 透传</summary>
+
+      HTML 不会被引擎转义或消毒，安全策略由渲染层决定。
+
+      </details>
+
+      ---
+
+      最后一段：**流式输出时，已经关闭的内容不会跳动。**
+    </script>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

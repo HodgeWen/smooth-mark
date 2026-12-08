@@ -15,6 +15,8 @@ const CHAR_BACKSLASH = 92
  * 定界符之间内容原样保留，转义 `\$` 不参与闭合判定。
  */
 export const mathInline: InlineExtension = {
+  triggers: '$',
+  reuseOpeners: '$',
   match(source, index, context, closed) {
     if (source.charCodeAt(index) !== CHAR_DOLLAR) return null
     const double = source.charCodeAt(index + 1) === CHAR_DOLLAR

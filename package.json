@@ -1,7 +1,7 @@
 {
   "name": "smoth-mark",
   "version": "0.0.0",
-  "description": "超轻量、零运行时依赖、框架无关的流式 Markdown 解析与渲染分发引擎",
+  "description": "超轻量、零运行时依赖、框架无关的流式与全量 Markdown 解析及渲染分发引擎",
   "license": "MIT",
   "files": [
     "dist"
@@ -13,43 +13,33 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./full": {
-      "types": "./dist/full.d.ts",
-      "import": "./dist/full.js"
-    },
-    "./gfm": {
-      "types": "./dist/gfm/index.d.ts",
-      "import": "./dist/gfm/index.js"
-    },
-    "./math": {
-      "types": "./dist/math/index.d.ts",
-      "import": "./dist/math/index.js"
-    },
-    "./html": {
-      "types": "./dist/html/index.d.ts",
-      "import": "./dist/html/index.js"
-    },
-    "./container": {
-      "types": "./dist/container/index.d.ts",
-      "import": "./dist/container/index.js"
     }
   },
   "scripts": {
-    "bench": "bun benchmarks/index.ts",
+    "bench": "bun benchmarks/index.ts && bun benchmarks/competitors.ts",
+    "bench:competitors": "bun benchmarks/competitors.ts",
     "build": "vp pack",
     "check": "vp check",
     "fmt": "vp fmt",
     "lint": "vp lint",
-    "size": "vp pack && node scripts/size.mjs",
+    "size": "vp pack && bun scripts/size.mjs",
     "test": "vp test"
   },
   "dependencies": {},
   "devDependencies": {
+    "@lezer/markdown": "^1.8.3",
+    "@types/commonmark": "^0.27.10",
     "@types/markdown-it": "^14.2.0",
+    "commonmark": "^0.31.2",
     "markdown-it": "^15.0.3",
+    "markdown-it-ts": "^1.1.8",
     "marked": "^18.4.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "streaming-markdown": "^0.2.15",
     "typescript": "^7.0.2",
+    "unified": "^11.0.5",
     "vite-plus": "^1.9.0"
   },
   "engines": {

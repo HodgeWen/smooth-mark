@@ -7,7 +7,7 @@
 
 ## 目录与代码结构
 
-- 基础公开 API 与公开类型经 `src/index.ts` 导出；可选语法经各自子入口（`src/gfm/`、`src/math/`、`src/html/`、`src/container/`）导出，全量聚合入口为 `src/full.ts`。
+- 基础公开 API 与公开类型经 `src/index.ts` 导出；可选语法实现位于 `src/gfm/`、`src/math/`、`src/html/`、`src/container/`，工厂统一从根入口导出，由消费者 bundler tree-shaking 移除未使用实现。
 - 核心源码按 `src/stream/`、`src/parser/`、`src/model/` 分层组织；测试置于 `tests/`，性能基准置于 `benchmarks/`。
 
 ## 代码风格

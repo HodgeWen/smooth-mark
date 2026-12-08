@@ -20,12 +20,15 @@ import {
 } from './link-inline'
 import { normalizeLabel } from './link-definition'
 import type { ParseContext } from './state'
+import { cloneInlineNodes, type InlineReuseCheckpoint, type InlineReuseHint } from './reuse'
 
 export interface InlineParseOptions {
   /** 所属块是否已闭合；未闭合块的行内节点同样保持 `closed=false`。 */
   closed?: boolean
   /** 是否修剪块尾源码字面空白；解析链接/图片标签内容时关闭。 */
   trimTrailingWhitespace?: boolean
+  /** 顶层叶子解析时复用上一次的稳定前缀（仅流式引擎使用）。 */
+  streamReuse?: boolean
 }
 
 const CHAR_TAB = 9
@@ -77,6 +80,10 @@ interface CodeSpanBounds {
  *
  * 强调采用 CommonMark 定界符栈与左右侧判定；未匹配的定界符按字面文本保留。
  * 链接解析从 `context.definitions` 取当前已登记的引用定义。
+ *
+ * 流式复用提示不能按序号取：续解析窗口滑动后叶子序号整体前移，上一轮窗口外的
+ * 叶子会占用本轮的序号，按序号取必然错位。因此从当前下标向后找第一条通过
+ * 闭合、定义数与源码前缀三项校验的提示，对齐的整块解析第一条即命中。
  */
 export function parseInline(
   source: string,
@@ -87,13 +94,57 @@ export function parseInline(
   const trimTrailing = options.trimTrailingWhitespace ?? true
   /** 策略开启时对未闭合语法按缓冲区末尾补全，块闭合后保持同一解释。 */
   const optimistic = context.inlineUnclosed === 'optimistic'
-  const nodes: InlineNode[] = []
+  const inlineExtensions = context.inlineExtensions
+  const streamReuse = options.streamReuse === true && context.trackStreamState && !optimistic
+  let reused: InlineReuseHint | null = null
+  if (streamReuse && context.inlineReuse !== null) {
+    const hints = context.inlineReuse
+    for (let index = context.inlineReuseIndex; index < hints.length; index++) {
+      const hint = hints[index]!
+      if (
+        hint.closed !== closed ||
+        hint.definitions !== context.definitionOrder.length ||
+        !source.startsWith(hint.source)
+      ) {
+        continue
+      }
+      reused = hint
+      context.inlineReuseIndex = index + 1
+      break
+    }
+  }
+  if (reused !== null && reused.source.length === source.length) {
+    const copies = cloneInlineNodes(reused.nodes, closed)
+    if (streamReuse) {
+      context.capturedInlineReuse?.push({
+        source,
+        closed,
+        definitions: reused.definitions,
+        nodes: copies,
+        checkpoints: reused.checkpoints,
+      })
+    }
+    return copies
+  }
+  const checkpoint = reused === null ? null : reuseCheckpoint(reused, source.length)
+  /** 各扩展下一次可能命中的位置；仅当扫描越过时重新计算。 */
+  const candidates = inlineExtensions.map(() => -1)
+  const nodes: InlineNode[] =
+    checkpoint === null ? [] : cloneInlineNodes(reused!.nodes.slice(0, checkpoint.nodeCount))
+  const checkpoints: InlineReuseCheckpoint[] =
+    checkpoint === null || reused === null
+      ? []
+      : reused.checkpoints.slice(0, reused.checkpoints.indexOf(checkpoint) + 1)
   const length = source.length
   let buffer = ''
-  let index = 0
+  let index = checkpoint === null ? 0 : checkpoint.sourceLength
   let tail: DelimiterRun | null = null
   /** 当前文本缓冲末尾连续的源码字面空格/制表符数量，块尾只修剪这些字符。 */
   let trailingLiteralWhitespace = 0
+  /** 已出现无法从当前字符预判的未闭合构造，不能再记录稳定前缀。 */
+  let dirty = false
+  /** 末尾节点由行内扩展产出；其结束位置可能随后续文本延伸（如裸链接吸收 `.`），之后的位置不是稳定前缀。 */
+  let afterExtension = false
 
   const flushText = (): void => {
     if (buffer.length === 0) return
@@ -102,14 +153,52 @@ export function parseInline(
     trailingLiteralWhitespace = 0
   }
 
+  const recordCheckpoint = (): void => {
+    if (!streamReuse || dirty || buffer.length > 0) return
+    if (tail !== null && hasOpenDelimiter(tail)) return
+    const last = nodes[nodes.length - 1]
+    if (last !== undefined && (last.type === 'text' || afterExtension)) return
+    const previous = checkpoints[checkpoints.length - 1]
+    if (previous !== undefined && previous.sourceLength === index) return
+    mergeTextNodes(nodes)
+    checkpoints.push({ sourceLength: index, nodeCount: nodes.length })
+  }
+
   while (index < length) {
-    if (context.extensions.length > 0) {
+    if (streamReuse) recordCheckpoint()
+    // 本轮若由核心语法或文本推进，末尾节点就不再来自扩展。
+    afterExtension = false
+    const stop = nextInlineStop(source, index, context, candidates)
+    if (stop > index) {
+      buffer += source.slice(index, stop)
+      let trailing = 0
+      for (let cursor = stop - 1; cursor >= index; cursor--) {
+        const code = source.charCodeAt(cursor)
+        if (code !== CHAR_SPACE && code !== CHAR_TAB) break
+        trailing++
+      }
+      trailingLiteralWhitespace = trailing
+      index = stop
+      continue
+    }
+
+    if (inlineExtensions.length > 0) {
       const extension = matchInlineExtension(source, index, context, closed)
       if (extension !== null) {
         flushText()
         nodes.push(extension.node)
+        afterExtension = true
         index = extension.end
         continue
+      }
+      const code = source.charCodeAt(index)
+      if (
+        context.inlineReuseUnrestricted ||
+        (context.inlineReuseOpeners !== null &&
+          code < 128 &&
+          context.inlineReuseOpeners[code] === 1)
+      ) {
+        dirty = true
       }
     }
 
@@ -127,6 +216,7 @@ export function parseInline(
             continue
           }
         }
+        dirty = true
         buffer += source.slice(index, runEnd)
         trailingLiteralWhitespace = 0
         index = runEnd
@@ -146,6 +236,7 @@ export function parseInline(
         index = link.end
         continue
       }
+      dirty = true
       buffer += '['
       trailingLiteralWhitespace = 0
       index++
@@ -164,6 +255,7 @@ export function parseInline(
         index = image.end
         continue
       }
+      dirty = true
       buffer += '!['
       trailingLiteralWhitespace = 0
       index += 2
@@ -178,6 +270,7 @@ export function parseInline(
         index = autolink.end
         continue
       }
+      dirty = true
       buffer += '<'
       trailingLiteralWhitespace = 0
       index++
@@ -212,6 +305,7 @@ export function parseInline(
         index = entity.end
         continue
       }
+      dirty = true
       buffer += '&'
       trailingLiteralWhitespace = 0
       index++
@@ -278,7 +372,96 @@ export function parseInline(
   }
   flushText()
   if (optimistic) closeOpenDelimiters(context, nodes, tail, closed)
-  return mergeTextNodes(nodes)
+  mergeTextNodes(nodes)
+  if (streamReuse) {
+    context.capturedInlineReuse?.push({
+      source,
+      closed,
+      definitions: context.definitionOrder.length,
+      nodes,
+      checkpoints,
+    })
+  }
+  return nodes
+}
+
+/**
+ * 选择可安全续接的检查点。
+ *
+ * 旧源码末尾的强调/删除线闭合符会随追加文本改变左右侧判定，裸链接也会继续延伸，
+ * 因此这些节点位于末尾时退回更早的检查点。
+ */
+function reuseCheckpoint(hint: InlineReuseHint, newLength: number): InlineReuseCheckpoint | null {
+  const checkpoints = hint.checkpoints
+  for (let position = checkpoints.length - 1; position >= 0; position--) {
+    const checkpoint = checkpoints[position]!
+    if (checkpoint.sourceLength > newLength) continue
+    if (checkpoint.sourceLength === 0 && checkpoint.nodeCount === 0) return null
+    if (checkpoint.sourceLength === hint.source.length && checkpoint.nodeCount > 0) {
+      const last = hint.nodes[checkpoint.nodeCount - 1]
+      if (last !== undefined && sensitiveAtEnd(last)) continue
+    }
+    return checkpoint
+  }
+  return null
+}
+
+/** 末尾节点是否可能因追加文本而重解释或继续延伸。 */
+function sensitiveAtEnd(node: InlineNode): boolean {
+  switch (node.type) {
+    case 'emphasis':
+    case 'strong':
+    case 'strikethrough':
+    case 'autolink':
+    case 'mathInline':
+      return true
+    default:
+      return false
+  }
+}
+
+function hasOpenDelimiter(tail: DelimiterRun | null): boolean {
+  for (let run = tail; run !== null; run = run.prev) {
+    if (run.length > 0 && run.canOpen) return true
+  }
+  return false
+}
+
+/**
+ * 返回下一个需要逐字符处理的位置。
+ *
+ * 普通 ASCII 文本连续段可整体切片；扩展通过 `nextCandidate` 声明自己的
+ * 下一个可能命中位置，未提供时退回逐字符尝试。
+ */
+function nextInlineStop(
+  source: string,
+  index: number,
+  context: ParseContext,
+  candidates: number[],
+): number {
+  if (context.inlineUnrestricted) return index
+  const length = source.length
+  const specials = context.inlineSpecials
+  let stop = index
+  while (stop < length) {
+    const code = source.charCodeAt(stop)
+    if (code < 128 && specials[code] === 1) break
+    stop++
+  }
+  if (stop === index) return index
+  const extensions = context.inlineExtensions
+  for (let position = 0; position < extensions.length; position++) {
+    const nextCandidate = extensions[position]!.nextCandidate
+    if (nextCandidate === undefined) continue
+    let candidate = candidates[position]!
+    if (candidate < index) {
+      candidate = nextCandidate(source, index)
+      candidates[position] = candidate
+    }
+    if (candidate <= index) return index
+    if (candidate < stop) stop = candidate
+  }
+  return stop
 }
 
 function matchCodeSpan(source: string, start: number): CodeSpanBounds | null {

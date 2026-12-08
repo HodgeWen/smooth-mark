@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { createMarkdownEngine, type Renderer } from '../src/index'
+import { createMarkdownRenderer, parseMarkdown, type Renderer } from '../src/index'
 import { createContext, parseBlocks, parseInline } from '../src/parser'
 
 function inline(source: string, closed = true) {
@@ -390,10 +390,10 @@ describe('闭合状态与渲染分发', () => {
       ],
       autolink: (node) => ['<a href="', node.destination, '">', node.value, '</a>'],
     }
-    const engine = createMarkdownEngine<string>({ renderer })
-    engine.update('[site](https://a) ![alt](/i) <https://b>')
+    const nodes = parseMarkdown('[site](https://a) ![alt](/i) <https://b>')
+    const shared = createMarkdownRenderer<string>({ renderer })
 
-    expect(engine.render()).toEqual([
+    expect(shared.render(nodes)).toEqual([
       '<a href="',
       'https://a',
       '">',

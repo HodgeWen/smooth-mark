@@ -4,6 +4,10 @@ export interface StreamStats {
   reparsedNodeCount: number
   /** 新建节点数。 */
   createdNodeCount: number
+  /** `parseTail` 完整重解析的次数，供测试断言快路径复杂度。 */
+  reparseCount: number
+  /** 流式过程中 `parseBlocks` 产出的节点总数（递归计数），供测试断言解析复杂度。 */
+  parsedNodeCount: number
 }
 
 const statsRegistry = new WeakMap<object, StreamStats>()
