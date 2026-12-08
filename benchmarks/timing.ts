@@ -33,7 +33,8 @@ export function median(samples: readonly number[]): number {
   )
 }
 
-function percentile(sorted: readonly number[], fraction: number): number {
+/** 输入须已升序排序；nearest-rank 分位数。 */
+export function percentile(sorted: readonly number[], fraction: number): number {
   if (sorted.length === 0) return 0
   const index = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * fraction))
   return sorted[index] ?? 0
