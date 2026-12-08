@@ -32,6 +32,7 @@ import {
 import type { ListMarker } from './marker'
 import { createContext } from './state'
 import { baseAt } from './state'
+import { stashScannedLine } from './state'
 import type { LooseTracker, ParseContext, ScanBlocks, ScanState } from './state'
 
 interface InnerSource {
@@ -80,6 +81,8 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
   state.nodes.push(node)
 
   const lines: string[] = []
+  // 行内容增量拼接（行间 '\n'），供 buildSource 免于每次重新 join。
+  let built = ''
   const lazyLines: boolean[] = []
   const lineBases: number[] = []
   const lineStarts: number[] = []
@@ -93,12 +96,15 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
   let terminated = false
   let innerDirty = true
   let lazyOpen = false
-  let inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
+  let inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
 
+  let lineBreak = 0
+  let lineEnd = 0
+  let nextStart = 0
   while (lineStart < source.length) {
-    const lineBreak = findLineBreak(source, lineStart)
-    const lineEnd = lineContentEnd(source, lineBreak, lineStart)
-    const nextStart = nextLineStart(source, lineBreak)
+    lineBreak = findLineBreak(source, lineStart)
+    lineEnd = lineContentEnd(source, lineBreak, lineStart)
+    nextStart = nextLineStart(source, lineBreak)
 
     if (isBlankLine(source, lineStart, lineEnd)) {
       terminated = true
@@ -107,7 +113,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
 
     if (state.lazyStarts?.has(lineStart) === true) {
       if (innerDirty) {
-        inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
+        inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
         lazyOpen = hasOpenParagraph(state, scan, inner)
         innerDirty = false
       }
@@ -115,7 +121,9 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
         terminated = true
         break
       }
-      lines.push(source.slice(lineStart, lineEnd))
+      const lazyText = source.slice(lineStart, lineEnd)
+      lines.push(lazyText)
+      built = lines.length === 1 ? lazyText : built + '\n' + lazyText
       lazyLines.push(true)
       lineBases.push(baseAt(state, lineStart))
       lineStarts.push(lineStart)
@@ -129,15 +137,15 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     if (indent <= 3) {
       const marker = matchBlockquoteMarker(source, contentStart, lineEnd, indent, lineBase)
       if (marker !== null) {
-        lines.push(
-          extractContent(
-            source,
-            marker.contentStart,
-            lineEnd,
-            marker.contentColumn,
-            marker.contentBaseColumn,
-          ),
+        const text = extractContent(
+          source,
+          marker.contentStart,
+          lineEnd,
+          marker.contentColumn,
+          marker.contentBaseColumn,
         )
+        lines.push(text)
+        built = lines.length === 1 ? text : built + '\n' + text
         lazyLines.push(state.lazyStarts?.has(lineStart) === true)
         lineBases.push(lineBase + marker.contentBaseColumn)
         lineStarts.push(lineStart)
@@ -149,7 +157,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     }
 
     if (innerDirty) {
-      inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
+      inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
       lazyOpen = hasOpenParagraph(state, scan, inner)
       innerDirty = false
     }
@@ -158,7 +166,9 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
       break
     }
 
-    lines.push(source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd))
+    const lazyText = source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
+    lines.push(lazyText)
+    built = lines.length === 1 ? lazyText : built + '\n' + lazyText
     lazyLines.push(true)
     lineBases.push(lineBase)
     lineStarts.push(lineStart)
@@ -167,7 +177,11 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
   }
 
   const innerClosed = terminated || state.closed
-  inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
+  if (terminated && lineStart < source.length) {
+    // terminated 行已在本循环扫描过，挂行界供本层循环头复用。
+    stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
+  }
+  inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
   const innerStarts = scan(
     state.context,
     inner.source,
@@ -297,12 +311,26 @@ function collectListItem(
 ): CollectedItem {
   const source = state.source
   const lines: string[] = []
+  // 行内容增量拼接（行间 '\n'），供 buildSource 免于每次重新 join。
+  let built = ''
   const lazyLines: boolean[] = []
   const lineBases: number[] = []
   const firstBase = baseAt(state, start) + marker.contentIndent
-  let lineBreak = findLineBreak(source, start)
-  let lineEnd = lineContentEnd(source, lineBreak, start)
-  let nextStart = nextLineStart(source, lineBreak)
+  // 上一轮同类标记的衔接行若带有行界（如空项目 probe 后的继续），直接复用。
+  let lineBreak: number
+  let lineEnd: number
+  let nextStart: number
+  const cachedLine = state.scannedLine
+  if (cachedLine !== null && cachedLine.start === start) {
+    lineBreak = cachedLine.lineBreak
+    lineEnd = cachedLine.lineEnd
+    nextStart = cachedLine.nextStart
+    state.scannedLine = null
+  } else {
+    lineBreak = findLineBreak(source, start)
+    lineEnd = lineContentEnd(source, lineBreak, start)
+    nextStart = nextLineStart(source, lineBreak)
+  }
   let firstText = extractContent(
     source,
     marker.contentStart,
@@ -319,6 +347,7 @@ function collectListItem(
     }
   }
   lines.push(firstText)
+  built = firstText
   lazyLines.push(state.lazyStarts?.has(start) === true)
   lineBases.push(firstBase)
   let trailingBreak = lineBreak < source.length
@@ -333,7 +362,7 @@ function collectListItem(
     blankBeforeNext: boolean,
     endedByLine: boolean,
   ): CollectedItem => ({
-    inner: buildSource(lines, lazyLines, lineBases, trailingBreak),
+    inner: buildSource(lines, built, lazyLines, lineBases, trailingBreak),
     next: lineStart,
     sibling,
     blankBeforeNext,
@@ -368,10 +397,18 @@ function collectListItem(
           )
           if (candidate !== null && sameListKind(candidate, marker)) {
             lineStart = probeStart
+            stashScannedLine(
+              state,
+              probeStart,
+              probeBreak,
+              probeEnd,
+              nextLineStart(source, probeBreak),
+            )
             return finish(candidate, true, true)
           }
         }
       }
+      stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
       return finish(null, false, true)
     }
   }
@@ -383,10 +420,11 @@ function collectListItem(
 
     if (isBlankLine(source, lineStart, lineEnd)) {
       if (blankPending === 0 && !blankInOpenBlock) {
-        const inner = buildSource(lines, lazyLines, lineBases, trailingBreak)
+        const inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
         blankInOpenBlock = endsWithOpenFence(state, scan, inner)
       }
       lines.push('')
+      built += '\n'
       lazyLines.push(false)
       lineBases.push(baseAt(state, lineStart))
       trailingBreak = lineBreak < source.length
@@ -401,15 +439,18 @@ function collectListItem(
     if (state.lazyStarts?.has(lineStart) === true) {
       if (
         blankPending === 0 &&
-        hasOpenParagraph(state, scan, buildSource(lines, lazyLines, lineBases, trailingBreak))
+        hasOpenParagraph(state, scan, buildSource(lines, built, lazyLines, lineBases, trailingBreak))
       ) {
-        lines.push(source.slice(lineStart, lineEnd))
+        const lazyText = source.slice(lineStart, lineEnd)
+        lines.push(lazyText)
+        built = lines.length === 1 ? lazyText : built + '\n' + lazyText
         lazyLines.push(true)
         lineBases.push(baseAt(state, lineStart))
         trailingBreak = lineBreak < source.length
         lineStart = nextStart
         continue
       }
+      stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
       return finish(null, false, true)
     }
 
@@ -417,6 +458,7 @@ function collectListItem(
     const indent = leadingIndent(source, lineStart, lineEnd, lineBase)
     if (indent < marker.contentIndent && indent <= 3) {
       if (isThematicBreak(source, lineStart, lineEnd)) {
+        stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
         return finish(null, false, true)
       }
     }
@@ -439,6 +481,7 @@ function collectListItem(
         marker.contentIndent,
       )
       lines.push(text)
+      built = lines.length === 1 ? text : built + '\n' + text
       lazyLines.push(state.lazyStarts?.has(lineStart) === true)
       lineBases.push(contentBase)
       trailingBreak = lineBreak < source.length
@@ -452,6 +495,7 @@ function collectListItem(
     const candidate =
       contentStart >= 0 ? matchListMarker(source, contentStart, lineEnd, indent, lineBase) : null
     if (candidate !== null && sameListKind(candidate, marker)) {
+      stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
       return finish(candidate, blankPending > 0, true)
     }
 
@@ -460,12 +504,14 @@ function collectListItem(
         lazyOpen = hasOpenParagraph(
           state,
           scan,
-          buildSource(lines, lazyLines, lineBases, trailingBreak),
+          buildSource(lines, built, lazyLines, lineBases, trailingBreak),
         )
         innerDirty = false
       }
       if (lazyOpen && !interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
-        lines.push(source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd))
+        const lazyText = source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
+        lines.push(lazyText)
+        built = lines.length === 1 ? lazyText : built + '\n' + lazyText
         lazyLines.push(true)
         lineBases.push(lineBase)
         trailingBreak = lineBreak < source.length
@@ -474,6 +520,7 @@ function collectListItem(
       }
     }
 
+    stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
     return finish(null, false, true)
   }
 
@@ -482,12 +529,15 @@ function collectListItem(
 
 function buildSource(
   lines: string[],
+  built: string,
   lazyLines: boolean[],
   bases: number[],
   trailingBreak: boolean,
 ): InnerSource {
+  // built 由调用方在收行时增量拼接（行间 '\n'，与 lines 保持一致），免去每次
+  // 调用对全部行的重新 join；仅尾部换行按需补上。
   const source =
-    lines.join('\n') +
+    (lines.length === 0 ? '' : built) +
     (trailingBreak || (lines.length > 0 && lines[lines.length - 1] === '') ? '\n' : '')
   // 没有制表符时列基线不参与缩进计算，无需构造逐行 Map。
   if (source.indexOf('\t') < 0) {

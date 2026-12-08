@@ -94,11 +94,27 @@ export interface ScanState {
   resume: BlockResume | null
   /** 提示目标块在本层源码中的行起点；越过该位置仍未消费的提示会被丢弃。 */
   resumeAt: number
+  /**
+   * 子流程返回「已扫描过的行起点」前挂入的行界，供本层循环头免重复扫描；
+   * 行起点与本层当前行不一致时忽略。子流程各自写入，本层独占消费。
+   */
+  scannedLine: { start: number; lineBreak: number; lineEnd: number; nextStart: number } | null
 }
 
 /** 取某行逻辑 0 列对应的文档绝对列；根级文档为 0。 */
 export function baseAt(state: ScanState, lineStart: number): number {
   return state.lineBases?.get(lineStart) ?? 0
+}
+
+/** 把已扫描行的行界挂回本层状态，本层循环头按行起点校验后复用，免重复扫描。 */
+export function stashScannedLine(
+  state: ScanState,
+  start: number,
+  lineBreak: number,
+  lineEnd: number,
+  nextStart: number,
+): void {
+  state.scannedLine = { start, lineBreak, lineEnd, nextStart }
 }
 
 /** 有扩展未声明 `matchTriggers` 时的保守查找表：任意停点都尝试匹配。 */

@@ -201,6 +201,7 @@ function scanBlocks(
     childStarts: [],
     resume,
     resumeAt: resume === null ? 0 : resume.at,
+    scannedLine: null,
   }
   scanLevel(state)
   return state.childStarts
@@ -213,9 +214,21 @@ function scanLevel(state: ScanState): void {
   while (start < source.length) {
     // 越过提示目标位置仍未被消费的提示已过期，丢弃以免被后续块误用。
     if (state.resume !== null && start > state.resumeAt) state.resume = null
-    const lineBreak = findLineBreak(source, start)
-    const lineEnd = lineContentEnd(source, lineBreak, start)
-    const nextStart = nextLineStart(source, lineBreak)
+    // 子流程返回的行起点若带回了行界，直接复用，免去对该行的重复扫描。
+    let lineBreak: number
+    let lineEnd: number
+    let nextStart: number
+    const cached = state.scannedLine
+    if (cached !== null && cached.start === start) {
+      lineBreak = cached.lineBreak
+      lineEnd = cached.lineEnd
+      nextStart = cached.nextStart
+      state.scannedLine = null
+    } else {
+      lineBreak = findLineBreak(source, start)
+      lineEnd = lineContentEnd(source, lineBreak, start)
+      nextStart = nextLineStart(source, lineBreak)
+    }
     if (isBlankLine(source, start, lineEnd)) {
       if (state.nodes.length > 0) state.sawBlank = true
       start = nextStart

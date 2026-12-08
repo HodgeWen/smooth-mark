@@ -13,6 +13,7 @@ import {
   skipWhitespace,
   trimSpace,
 } from './line'
+import { stashScannedLine } from './state'
 import type { FenceOpening } from './marker'
 import {
   isContainerInterrupt,
@@ -45,6 +46,7 @@ export function parseParagraph(
 
     if (isBlankLine(source, lineStart, lineEnd)) {
       pushParagraph(state, value, true)
+      stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
       return lineStart
     }
 
@@ -65,6 +67,7 @@ export function parseParagraph(
     if (indent < 4) {
       if (hasExtensions && matchBlockExtension(state, contentStart, lineEnd, nextStart) !== null) {
         pushParagraph(state, value, true)
+        stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
         return lineStart
       }
       const setextLevel = matchSetextUnderline(source, contentStart, lineEnd)
@@ -84,6 +87,7 @@ export function parseParagraph(
         isContainerInterrupt(source, contentStart, lineEnd, indent, baseAt(state, lineStart))
       ) {
         pushParagraph(state, value, true)
+        stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
         return lineStart
       }
     }
@@ -161,6 +165,7 @@ export function parseIndentedCode(state: ScanState, start: number): number {
     }
     if (leadingIndent(source, lineStart, lineEnd, baseAt(state, lineStart)) < 4) {
       closed = true
+      stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
       break
     }
 
