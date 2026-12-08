@@ -1,5 +1,5 @@
 import type { InlineExtension, ParserExtension } from '../parser/extension'
-import { autolink, nextAutolinkCandidate } from './autolink'
+import { autolink, checkAutolinkCandidate, checkEmailCandidateAhead } from './autolink'
 import { strikethrough } from './strikethrough'
 import { tableBlock } from './table'
 import { taskList } from './task-list'
@@ -7,9 +7,14 @@ import { taskList } from './task-list'
 const gfmInline: InlineExtension = {
   fastAppendSafe: true,
   reuseOpeners: '~',
-  nextCandidate(source, index) {
-    return nextAutolinkCandidate(source, index, true)
+  candidateTriggers: '~hwHW@',
+  checkCandidate(source, position, index) {
+    return checkAutolinkCandidate(source, position, index, true)
   },
+  aheadTriggers: '_!&*`',
+  checkAhead: checkEmailCandidateAhead,
+  // 邮箱本地部分可由字母数字与 `.`、`-`、`_`、`+` 起始，删除线由 `~` 起始
+  matchTriggers: '0123456789AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz._-+~',
   match(source, index, context, closed) {
     return (
       strikethrough.match(source, index, context, closed) ??

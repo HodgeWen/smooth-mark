@@ -1,6 +1,14 @@
-import type { BlockNode, BlockquoteNode, ListItemNode, ListNode } from '../model'
+import type {
+  BlockNode,
+  BlockquoteNode,
+  DecodeEntity,
+  InlineUnclosedPolicy,
+  ListItemNode,
+  ListNode,
+} from '../model'
 import { mapChildStarts, setBlockBounds, takeBlockResume } from './block-bounds'
 import { matchTaskList } from './extension'
+import type { ParserExtension } from './extension'
 import {
   consumeIndent,
   extractContent,
@@ -8,6 +16,7 @@ import {
   isBlankLine,
   leadingIndent,
   lineContentEnd,
+  measureIndent,
   nextLineStart,
   skipIndent,
   skipWhitespace,
@@ -23,7 +32,7 @@ import {
 import type { ListMarker } from './marker'
 import { createContext } from './state'
 import { baseAt } from './state'
-import type { LooseTracker, ScanBlocks, ScanState } from './state'
+import type { LooseTracker, ParseContext, ScanBlocks, ScanState } from './state'
 
 interface InnerSource {
   source: string
@@ -116,8 +125,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     }
 
     const lineBase = baseAt(state, lineStart)
-    const indent = leadingIndent(source, lineStart, lineEnd, lineBase)
-    const contentStart = skipIndent(source, lineStart, lineEnd, 3)
+    const { indent, contentStart } = measureIndent(source, lineStart, lineEnd, lineBase)
     if (indent <= 3) {
       const marker = matchBlockquoteMarker(source, contentStart, lineEnd, indent, lineBase)
       if (marker !== null) {
@@ -276,14 +284,8 @@ function windowMarkerMatches(state: ScanState, start: number, first: ListMarker)
   const lineBreak = findLineBreak(source, start)
   const lineEnd = lineContentEnd(source, lineBreak, start)
   const base = baseAt(state, start)
-  const indent = leadingIndent(source, start, lineEnd, base)
-  const marker = matchListMarker(
-    source,
-    skipIndent(source, start, lineEnd, 3),
-    lineEnd,
-    indent,
-    base,
-  )
+  const { indent, contentStart } = measureIndent(source, start, lineEnd, base)
+  const marker = matchListMarker(source, contentStart, lineEnd, indent, base)
   return marker !== null && sameListKind(marker, first)
 }
 
@@ -421,7 +423,14 @@ function collectListItem(
 
     if (indent >= marker.contentIndent) {
       const contentBase = lineBase + marker.contentIndent
-      const stripped = consumeIndent(source, lineStart, lineEnd, 0, marker.contentIndent, lineBase)
+      const stripped = consumeIndent(
+        source,
+        lineStart,
+        lineEnd,
+        0,
+        marker.contentIndent,
+        lineBase,
+      )
       const text = extractContent(
         source,
         stripped.start,
@@ -507,15 +516,44 @@ function buildSource(
   return { source, lazyStarts, lineBases }
 }
 
+/**
+ * 探测扫描专用的上下文，按解析选项身份复用。
+ *
+ * 探测只判定开放块形态，不消费定义与节点 id 的具体值；探测扫描之间嵌套复用
+ * 同一上下文是安全的（原始 `scanBlocks` 不重置任何状态，定义只增不清）。
+ */
+interface ProbeContextCache {
+  decodeEntity: DecodeEntity | null
+  extensions: readonly ParserExtension[]
+  inlineUnclosed: InlineUnclosedPolicy
+  context: ParseContext
+}
+
+let probeContextCache: ProbeContextCache | null = null
+
+function probeContextFor(state: ScanState): ParseContext {
+  const decodeEntity = state.context.decodeEntity
+  const extensions = state.context.extensions
+  const inlineUnclosed = state.context.inlineUnclosed
+  const cached = probeContextCache
+  if (
+    cached !== null &&
+    cached.decodeEntity === decodeEntity &&
+    cached.extensions === extensions &&
+    cached.inlineUnclosed === inlineUnclosed
+  ) {
+    return cached.context
+  }
+  const context = createContext(decodeEntity, extensions, inlineUnclosed)
+  probeContextCache = { decodeEntity, extensions, inlineUnclosed, context }
+  return context
+}
+
 /** 判断当前内容最右侧的开放块是否为可被空行延续的未闭合围栏。 */
 function endsWithOpenFence(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
   scan(
-    createContext(
-      state.context.decodeEntity,
-      state.context.extensions,
-      state.context.inlineUnclosed,
-    ),
+    probeContextFor(state),
     inner.source,
     false,
     nodes,
@@ -565,11 +603,7 @@ function interruptsLazyContinuation(
 function hasOpenParagraph(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
   scan(
-    createContext(
-      state.context.decodeEntity,
-      state.context.extensions,
-      state.context.inlineUnclosed,
-    ),
+    probeContextFor(state),
     inner.source,
     false,
     nodes,

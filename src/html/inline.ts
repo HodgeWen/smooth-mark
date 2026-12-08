@@ -24,6 +24,7 @@ const CHAR_BACKTICK = 96
 export const htmlInline: InlineExtension = {
   triggers: '<',
   reuseOpeners: '<',
+  matchTriggers: '<',
   match(source, index, context, closed) {
     if (source.charCodeAt(index) !== CHAR_LT) return null
     const end = matchInlineHtml(source, index)

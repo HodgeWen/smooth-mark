@@ -29,50 +29,95 @@ const CHAR_LOWER_W = 119
 const CHAR_LOWER_Z = 122
 
 /**
- * 单遍扫描下一个自动链接候选位置。
+ * 在候选触发字符处确认自动链接候选。
  *
  * `includeTilde` 用于 GFM 组合扩展，把删除线起始的 `~` 一并纳入，
- * 避免两个扩展各自扫描同一段文本。
+ * 避免两个扩展各自检查同一字符。
  *
- * 从左到右逐字符扫描零临时分配：URL 前缀首字符、`~` 与邮箱本地部分
- * 起点按位置先后统一判定，先出现者胜。
+ * URL 前缀与 `~` 的候选起点就是 `position` 本身；邮箱回退到窗口内
+ * 本地部分起点，真实起点越出窗口（`index` 之前）时按否定处理，与
+ * 逐位置回退语义完全一致。
  */
-export function nextAutolinkCandidate(source: string, index: number, includeTilde = false): number {
-  const length = source.length
-  for (let position = index; position < length; position++) {
-    const code = source.charCodeAt(position)
-    if (includeTilde && code === CHAR_TILDE) return position
+export function checkAutolinkCandidate(
+  source: string,
+  position: number,
+  index: number,
+  includeTilde = false,
+): number {
+  const code = source.charCodeAt(position)
+  if (includeTilde && code === CHAR_TILDE) return position
+  // 词字符直查内联：每个 h/w/@/~ 字符都会进入本函数，函数调用要省。
+  const before = position > 0 ? source.charCodeAt(position - 1) : 0
+  const wordBefore =
+    (before >= CHAR_DIGIT_0 && before <= CHAR_DIGIT_9) ||
+    (before >= CHAR_UPPER_A && before <= CHAR_UPPER_Z) ||
+    (before >= CHAR_LOWER_A && before <= CHAR_LOWER_Z) ||
+    before === CHAR_UNDERSCORE
+  if (
+    (code === CHAR_LOWER_H ||
+      code === CHAR_UPPER_H ||
+      code === CHAR_LOWER_W ||
+      code === CHAR_UPPER_W) &&
+    !wordBefore
+  ) {
     if (
-      (code === CHAR_LOWER_H ||
-        code === CHAR_UPPER_H ||
-        code === CHAR_LOWER_W ||
-        code === CHAR_UPPER_W) &&
-      !isWordBefore(source, position)
+      startsWithIgnoreCase(source, position, 'http://') ||
+      startsWithIgnoreCase(source, position, 'https://') ||
+      startsWithIgnoreCase(source, position, 'www.')
     ) {
-      if (
-        startsWithIgnoreCase(source, position, 'http://') ||
-        startsWithIgnoreCase(source, position, 'https://') ||
-        startsWithIgnoreCase(source, position, 'www.')
-      ) {
-        return position
-      }
-    }
-    if (code === CHAR_AT) {
-      let localStart = position
-      while (localStart > 0 && isEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
-      if (localStart >= index && localStart < position && !isWordBefore(source, localStart)) {
-        return localStart
-      }
+      return position
     }
   }
-  return length
+  if (code === CHAR_AT) {
+    let localStart = position
+    while (localStart > index && isEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
+    // 回退在窗口起点被截断：真实本地部分起点在窗口之前，交由更早的窗口处理。
+    if (localStart === index && index > 0 && isEmailLocalChar(source.charCodeAt(index - 1))) {
+      return -1
+    }
+    if (localStart >= index && localStart < position && !isWordBefore(source, localStart)) {
+      return localStart
+    }
+  }
+  return -1
+}
+
+/**
+ * 核心特殊停点处跨停点确认邮箱候选。
+ *
+ * `_` 是唯一既属核心特殊字符又属邮箱本地字符集（字母数字与 `.`、`-`、`_`、`+`）
+ * 的字符：本地部分含 `_` 时 `@` 落在停点之后、候选起点落在停点之前或就在停点上。
+ * 从停点向后走完本地连续段看到 `@` 即确认，再回退到窗口内本地段起点。
+ */
+export function checkEmailCandidateAhead(
+  source: string,
+  position: number,
+  index: number,
+): number {
+  if (source.charCodeAt(position) !== CHAR_UNDERSCORE) return -1
+  let at = position
+  while (at < source.length && isEmailLocalChar(source.charCodeAt(at))) at++
+  if (source.charCodeAt(at) !== CHAR_AT) return -1
+  let localStart = position
+  while (localStart > index && isEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
+  // 回退在窗口起点被截断：真实本地部分起点在窗口之前，交由更早的窗口处理。
+  if (localStart === index && index > 0 && isEmailLocalChar(source.charCodeAt(index - 1))) {
+    return -1
+  }
+  if (!isWordBefore(source, localStart)) return localStart
+  return -1
 }
 
 /** GFM 扩展自动链接：裸 URL、`www.` 与邮箱。 */
 export const autolink: InlineExtension = {
-  nextCandidate(source, index) {
-    return nextAutolinkCandidate(source, index)
+  candidateTriggers: 'hwHW@',
+  checkCandidate(source, position, index) {
+    return checkAutolinkCandidate(source, position, index)
   },
+  aheadTriggers: '_',
+  checkAhead: checkEmailCandidateAhead,
+  // 邮箱本地部分可由字母数字与 `.`、`-`、`_`、`+` 起始
+  matchTriggers: '0123456789AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz._-+',
   match(source, index, context, closed) {
     const target = matchExtendedAutolink(source, index)
     if (target === null) return null

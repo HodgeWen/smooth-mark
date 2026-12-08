@@ -31,8 +31,8 @@ smoth-mark/
 | parse | `src/parse.ts` | 一次性全量解析；全部节点 `closed=true`，不维护流式调度、版本与节点对账状态 | `src/parse.ts` |
 | render | `src/render.ts` | 共享渲染器：按节点类型分发、fallback、缺失渲染器透传/文本兜底、按节点对象与 `version` 缓存、`renderNode` | `src/render.ts` |
 | stream | `src/stream/` | 追加式流式调度：行状态增量跟踪、围栏代码逐行续接、数学/HTML 块原样追加、惰性分片直接追加、段落行内直接续接、活跃尾块重解析与长容器块续解析提示、跨写入 `ParseContext` 复用、闭合右脊柱冻结、修订号、节点稳定 id/version/closed、`changes` 收集与对账 | `src/stream/stream.ts` |
-| parser | `src/parser/` | 单遍行扫描、块级与容器解析、惰性续行、松紧判定、链接引用定义、行内解析（强调/代码/链接/实体等）；提供扩展挂载点、行内触发字符/候选位置快扫、块首字符分派、叶子源码记录、子块边界记录（供流式续解析）、稳定前缀检查点与 `streamState` 流式记账开关 | `src/parser/index.ts` |
-| gfm | `src/gfm/` | 可选 GFM 扩展：表格块、任务列表 `checked`、删除线、裸 URL/`www.`/邮箱自动链接；声明块级触发字符与行内候选扫描 | `src/gfm/index.ts` |
+| parser | `src/parser/` | 单遍行扫描、块级与容器解析、惰性续行、松紧判定、链接引用定义、行内解析（强调/代码/链接/实体等）；提供扩展挂载点、行内触发字符/候选字符单遍扫描（`candidateTriggers`/`checkCandidate`/`checkAhead`/`matchTriggers`）、块首字符分派、叶子源码记录、子块边界记录（供流式续解析）、稳定前缀检查点与 `streamState` 流式记账开关 | `src/parser/index.ts` |
+| gfm | `src/gfm/` | 可选 GFM 扩展：表格块、任务列表 `checked`、删除线、裸 URL/`www.`/邮箱自动链接；声明块级触发字符与行内候选字符确认 | `src/gfm/index.ts` |
 | math | `src/math/` | 可选 LaTeX 数学：块级 `$$` 与行内 `$...$` / 同行 `$$...$$`；声明 `$` 触发字符 | `src/math/index.ts` |
 | html | `src/html/` | 可选原始 HTML：CommonMark 块类型 1-6 与行内标签/注释/声明/CDATA 原样透传；声明 `<` 触发字符 | `src/html/index.ts` |
 | container | `src/container/` | 可选自定义块级容器：可配置定界符、名称校验与参数提取、嵌套与未闭合延续 | `src/container/index.ts` |
@@ -80,7 +80,7 @@ graph TD
 
 ## 关键路径
 
-- 流式：调用方经根入口创建 `createMarkdownEngine` 并显式传入 `extensions` → `engine` 把 `write` / `end` / `reset` 交给 `stream` → `stream` 逐字符维护行状态与活跃尾块（分段存储）；围栏代码逐行续接，数学/HTML 块原样追加，惰性分片与可续接段落的行中分片直接扩展活跃叶子并收集 `changes`，否则从活跃尾块起点调用 `parser` 重解析（列表/引用/容器/表格带续解析提示，只重解析末尾窗口）→ `parser` 单遍扫描块结构并查询 `ParserExtension`（块级按触发字符跳过、行内按触发字符与候选位置批量复制普通文本），行内解析按源码前缀对齐稳定前缀检查点，只重算最后一个检查点之后的后缀 → 新树与旧树逐层对齐，闭合节点保持原引用，只沿活跃右脊柱递增 `version` 并写入 `changes` → `createMarkdownRenderer` 优先按节点类型分发，未命中走 `fallback`，最后按子节点透传或把叶子原始文本交给 `text`；缓存按节点对象与 `version` 复用 `T[]`，`invalidate()` 清空。
+- 流式：调用方经根入口创建 `createMarkdownEngine` 并显式传入 `extensions` → `engine` 把 `write` / `end` / `reset` 交给 `stream` → `stream` 逐字符维护行状态与活跃尾块（分段存储）；围栏代码逐行续接，数学/HTML 块原样追加，惰性分片与可续接段落的行中分片直接扩展活跃叶子并收集 `changes`，否则从活跃尾块起点调用 `parser` 重解析（列表/引用/容器/表格带续解析提示，只重解析末尾窗口）→ `parser` 单遍扫描块结构并查询 `ParserExtension`（块级按触发字符跳过、行内按触发字符与候选字符确认批量复制普通文本），行内解析按源码前缀对齐稳定前缀检查点，只重算最后一个检查点之后的后缀 → 新树与旧树逐层对齐，闭合节点保持原引用，只沿活跃右脊柱递增 `version` 并写入 `changes` → `createMarkdownRenderer` 优先按节点类型分发，未命中走 `fallback`，最后按子节点透传或把叶子原始文本交给 `text`；缓存按节点对象与 `version` 复用 `T[]`，`invalidate()` 清空。
 - 全量：调用方经根入口调用 `parseMarkdown(source, options)` → 直接驱动 `parser` 一次扫描完整文档，全部节点 `closed=true`，不经过 stream、provisional、reconcile 或版本维护 → 返回 `readonly BlockNode[]`，由调用方用 `createMarkdownRenderer` 一次渲染或复用缓存反复渲染。
 - 浏览器增量渲染：流式引擎每次 `write` / `end` 暴露本次新建或版本变化的 `changes`；适配器可按节点 id 保存 DOM/视图，用 `renderNode(node)` 只重新渲染变化节点，并在动画帧批量提交；闭合子树命中缓存，不随文档增长重复渲染。
 - 可选语法 tree-shaking：根入口静态导出全部扩展工厂，但扩展模块保持顶层无副作用，`package.json` 设置 `"sideEffects": false`；消费者 bundler（Vite/Rollup/esbuild）可按实际导入移除未使用扩展。`scripts/size.mjs` 用消费者入口 + `Bun.build` 验证 base 产物不含 GFM/数学/HTML/容器标记。

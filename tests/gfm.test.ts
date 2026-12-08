@@ -11,7 +11,7 @@ import {
   type TableRowNode,
 } from '../src/index'
 import { gfm } from '../src/gfm'
-import { nextAutolinkCandidate } from '../src/gfm/autolink'
+import { checkAutolinkCandidate } from '../src/gfm/autolink'
 import { createContext, parseBlocks, parseInline } from '../src/parser'
 
 const extensions = [gfm()]
@@ -466,7 +466,8 @@ function normalize(nodes: readonly MarkdownNode[]): unknown[] {
   })
 }
 
-// ===== nextAutolinkCandidate 对照基准：重构前的原实现原样拷贝 =====
+// ===== 自动链接候选确认对照基准：逐位置 checkAutolinkCandidate 对照重构前的
+// ===== nextAutolinkCandidate（原实现原样拷贝为 oracle），聚合后必须逐位一致 =====
 
 const ORACLE_UNDERSCORE = 95
 const ORACLE_UPPER_A = 65
@@ -514,6 +515,15 @@ function nextAutolinkCandidateOracle(source: string, index: number, includeTilde
   }
 
   return candidate
+}
+
+/** 用逐位置确认函数复现「下一个候选位置」；等价于重构前的整体扫描。 */
+function nextCandidateViaCheck(source: string, index: number, includeTilde: boolean): number {
+  for (let position = index; position < source.length; position++) {
+    const found = checkAutolinkCandidate(source, position, index, includeTilde)
+    if (found >= 0) return found
+  }
+  return source.length
 }
 
 function nextUrlLikeStart(source: string, index: number): number {
@@ -567,7 +577,7 @@ function expectSameCandidates(source: string): void {
   for (const includeTilde of [false, true]) {
     for (let index = 0; index <= source.length; index++) {
       expect(
-        nextAutolinkCandidate(source, index, includeTilde),
+        nextCandidateViaCheck(source, index, includeTilde),
         `index=${index} includeTilde=${includeTilde}`,
       ).toBe(nextAutolinkCandidateOracle(source, index, includeTilde))
     }

@@ -36,11 +36,12 @@ const CHAR_OPEN_PAREN = 40
 const CHAR_CLOSE_PAREN = 41
 const CHAR_LT = 60
 const CHAR_GT = 62
+const CHAR_MINUS = 45
+const CHAR_DOT = 46
 const MAX_LABEL_LENGTH = 999
-
-const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:/
-const EMAIL =
-  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/
+/** scheme 总长 2–32：字母开头 + 至少 1 个 scheme 字符（冒号下标即 scheme 长）。 */
+const MAX_SCHEME_LENGTH = 32
+const MAX_DOMAIN_LABEL_LENGTH = 63
 
 /**
  * 从 `[` 起查找平衡的闭合 `]`。
@@ -171,27 +172,121 @@ export function matchAutolink(source: string, start: number): AutolinkTarget | n
 
   const value = source.slice(start + 1, index)
   const end = index + 1
-  if (URI_SCHEME.test(value)) return { destination: value, value, end }
-  if (EMAIL.test(value)) return { destination: `mailto:${value}`, value, end }
+  if (isUriSchemeValue(value)) return { destination: value, value, end }
+  if (isEmailValue(value)) return { destination: `mailto:${value}`, value, end }
   return null
+}
+
+/** value 是否以 `scheme:` 开头：字母开头、2–32 个 scheme 字符后接第一个冒号。 */
+function isUriSchemeValue(value: string): boolean {
+  const colon = value.indexOf(':')
+  if (colon < 2 || colon > MAX_SCHEME_LENGTH) return false
+  const first = value.charCodeAt(0)
+  if (!isAsciiLetter(first)) return false
+  for (let index = 1; index < colon; index++) {
+    const code = value.charCodeAt(index)
+    const ok =
+      isAsciiLetter(code) ||
+      (code >= 48 && code <= 57) ||
+      code === 43 || // +
+      code === CHAR_DOT ||
+      code === CHAR_MINUS
+    if (!ok) return false
+  }
+  return true
+}
+
+/** value 是否是完整的 `<local@domain>` 邮箱形态。 */
+function isEmailValue(value: string): boolean {
+  const at = value.indexOf('@')
+  if (at < 1 || at >= value.length - 1) return false
+  for (let index = 0; index < at; index++) {
+    if (!isEmailLocalClass(value.charCodeAt(index))) return false
+  }
+  let index = scanDomainLabel(value, at + 1)
+  if (index < 0) return false
+  while (index < value.length) {
+    if (value.charCodeAt(index) !== CHAR_DOT) return false
+    index = scanDomainLabel(value, index + 1)
+    if (index < 0) return false
+  }
+  return true
+}
+
+/** 邮箱本地部分允许的字符：字母数字与 `.!#$%&'*+/=?^\`{|}~-`。 */
+function isEmailLocalClass(code: number): boolean {
+  return (
+    isAsciiLetter(code) ||
+    (code >= 48 && code <= 57) ||
+    code === CHAR_DOT ||
+    code === CHAR_MINUS ||
+    code === 33 || // !
+    code === 35 || // #
+    code === 36 || // $
+    code === 37 || // %
+    code === 38 || // &
+    code === 39 || // '
+    code === 42 || // *
+    code === 43 || // +
+    code === 47 || // /
+    code === 61 || // =
+    code === 63 || // ?
+    code === 94 || // ^
+    code === 95 || // _
+    code === 96 || // `
+    code === 123 || // {
+    code === 124 || // |
+    code === 125 || // }
+    code === 126 // ~
+  )
+}
+
+/** 扫描一个域名标签：字母数字开头结尾、可含 `-`，最长 63；失败返回 -1。 */
+function scanDomainLabel(value: string, start: number): number {
+  const length = value.length
+  let index = start
+  if (index >= length || !isAsciiAlnum(value.charCodeAt(index))) return -1
+  index++
+  let lastAlnum = index
+  while (index < length) {
+    const code = value.charCodeAt(index)
+    if (isAsciiAlnum(code)) {
+      index++
+      lastAlnum = index
+      continue
+    }
+    if (code === CHAR_MINUS) {
+      index++
+      continue
+    }
+    break
+  }
+  if (index - start > MAX_DOMAIN_LABEL_LENGTH) return -1
+  return lastAlnum === index ? index : -1
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57)
 }
 
 function matchAngleDestination(
   source: string,
   start: number,
 ): { value: string; end: number } | null {
+  const length = source.length
   let index = start + 1
-  let value = ''
-  while (index < source.length) {
+  while (index < length) {
     const code = source.charCodeAt(index)
-    if (code === CHAR_GT) return { value, end: index + 1 }
+    if (code === CHAR_GT) return { value: source.slice(start + 1, index), end: index + 1 }
     if (code === CHAR_LF || code === CHAR_CR || code === CHAR_LT) return null
     if (code === CHAR_BACKSLASH && isAsciiPunctuation(source.charCodeAt(index + 1))) {
-      value += source.slice(index, index + 2)
       index += 2
       continue
     }
-    value += source[index]
     index++
   }
   return null
@@ -201,14 +296,13 @@ function matchBareDestination(
   source: string,
   start: number,
 ): { value: string; end: number } | null {
+  const length = source.length
   let index = start
   let depth = 0
-  let value = ''
-  while (index < source.length) {
+  while (index < length) {
     const code = source.charCodeAt(index)
     if (isLinkWhitespace(code)) break
     if (code === CHAR_BACKSLASH && isAsciiPunctuation(source.charCodeAt(index + 1))) {
-      value += source.slice(index, index + 2)
       index += 2
       continue
     }
@@ -220,11 +314,11 @@ function matchBareDestination(
     } else if (code < 32 || code === 127) {
       break
     }
-    value += source[index]
     index++
   }
   // 未平衡的括号无法组成合法目标，交由调用方按整体解析失败处理。
-  return depth === 0 ? { value, end: index } : null
+  // 转义原样保留，统一由 decodeEscapesAndEntities 解码，可整段切片。
+  return depth === 0 ? { value: source.slice(start, index), end: index } : null
 }
 
 function matchTitle(source: string, start: number): { value: string; end: number } | null {
@@ -233,17 +327,15 @@ function matchTitle(source: string, start: number): { value: string; end: number
     return null
   }
   const closer = opener === CHAR_OPEN_PAREN ? CHAR_CLOSE_PAREN : opener
+  const length = source.length
   let index = start + 1
-  let value = ''
-  while (index < source.length) {
+  while (index < length) {
     const code = source.charCodeAt(index)
-    if (code === closer) return { value, end: index + 1 }
+    if (code === closer) return { value: source.slice(start + 1, index), end: index + 1 }
     if (code === CHAR_BACKSLASH && isAsciiPunctuation(source.charCodeAt(index + 1))) {
-      value += source.slice(index, index + 2)
       index += 2
       continue
     }
-    value += source[index]
     index++
   }
   return null

@@ -8,8 +8,8 @@ import {
   isBlankLine,
   leadingIndent,
   lineContentEnd,
+  measureIndent,
   nextLineStart,
-  skipIndent,
   skipWhitespace,
   trimSpace,
 } from './line'
@@ -34,7 +34,8 @@ export function parseParagraph(
   firstNextStart: number,
 ): number {
   const source = state.source
-  const parts = [source.slice(skipWhitespace(source, start, firstLineEnd), firstLineEnd)]
+  const hasExtensions = state.context.extensions.length > 0
+  let value = source.slice(skipWhitespace(source, start, firstLineEnd), firstLineEnd)
   let lineStart = firstNextStart
 
   while (lineStart < source.length) {
@@ -43,26 +44,27 @@ export function parseParagraph(
     const nextStart = nextLineStart(source, lineBreak)
 
     if (isBlankLine(source, lineStart, lineEnd)) {
-      pushParagraph(state, parts.join(''), true)
+      pushParagraph(state, value, true)
       return lineStart
     }
 
     // 惰性续行按定义只能是段落文本，不能重新解释为任何新块或 Setext。
     if (state.lazyStarts?.has(lineStart)) {
-      parts.push('\n', source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd))
+      value += '\n' + source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
       lineStart = nextStart
       continue
     }
 
-    const indent = leadingIndent(source, lineStart, lineEnd, baseAt(state, lineStart))
-    const contentStart = skipIndent(source, lineStart, lineEnd, 3)
+    const { indent, contentStart } = measureIndent(
+      source,
+      lineStart,
+      lineEnd,
+      baseAt(state, lineStart),
+    )
 
     if (indent < 4) {
-      if (
-        state.context.extensions.length > 0 &&
-        matchBlockExtension(state, contentStart, lineEnd, nextStart) !== null
-      ) {
-        pushParagraph(state, parts.join(''), true)
+      if (hasExtensions && matchBlockExtension(state, contentStart, lineEnd, nextStart) !== null) {
+        pushParagraph(state, value, true)
         return lineStart
       }
       const setextLevel = matchSetextUnderline(source, contentStart, lineEnd)
@@ -70,7 +72,7 @@ export function parseParagraph(
         pushHeading(
           state,
           setextLevel,
-          trimSpace(parts.join('')),
+          trimSpace(value),
           state.closed || lineBreak < source.length,
         )
         return nextStart
@@ -81,22 +83,22 @@ export function parseParagraph(
         isThematicBreak(source, contentStart, lineEnd) ||
         isContainerInterrupt(source, contentStart, lineEnd, indent, baseAt(state, lineStart))
       ) {
-        pushParagraph(state, parts.join(''), true)
+        pushParagraph(state, value, true)
         return lineStart
       }
     }
 
-    parts.push('\n', source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd))
+    value += '\n' + source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
     lineStart = nextStart
   }
 
-  pushParagraph(state, parts.join(''), state.closed)
+  pushParagraph(state, value, state.closed)
   return source.length
 }
 
 export function parseFencedCode(state: ScanState, opening: FenceOpening, start: number): number {
   const source = state.source
-  const parts: string[] = []
+  let value = ''
   let lineStart = start
   let closed = state.closed
 
@@ -118,24 +120,25 @@ export function parseFencedCode(state: ScanState, opening: FenceOpening, start: 
       lineStart = nextStart
       break
     }
-    const contentIndex =
-      opening.indent > 0
-        ? consumeIndent(source, lineStart, lineEnd, 0, opening.indent, baseAt(state, lineStart))
-        : null
-    if (contentIndex) {
-      const residual = contentIndex.column - opening.indent
-      parts.push(
-        (residual > 0 ? ' '.repeat(residual) : '') +
-          source.slice(contentIndex.start, lineEnd) +
-          '\n',
+    if (opening.indent > 0) {
+      const stripped = consumeIndent(
+        source,
+        lineStart,
+        lineEnd,
+        0,
+        opening.indent,
+        baseAt(state, lineStart),
       )
+      const residual = stripped.column - opening.indent
+      value +=
+        (residual > 0 ? ' '.repeat(residual) : '') + source.slice(stripped.start, lineEnd) + '\n'
     } else {
-      parts.push(source.slice(lineStart, lineEnd) + '\n')
+      value += source.slice(lineStart, lineEnd) + '\n'
     }
     lineStart = nextStart
   }
 
-  pushCodeBlock(state, parts.join(''), opening.info, true, closed)
+  pushCodeBlock(state, value, opening.info, true, closed)
   return lineStart
 }
 
@@ -167,8 +170,7 @@ export function parseIndentedCode(state: ScanState, start: number): number {
     }
     const stripped = consumeIndent(source, lineStart, lineEnd, 0, 4, baseAt(state, lineStart))
     const residual = stripped.column - 4
-    value +=
-      (residual > 0 ? ' '.repeat(residual) : '') + source.slice(stripped.start, lineEnd) + '\n'
+    value += (residual > 0 ? ' '.repeat(residual) : '') + source.slice(stripped.start, lineEnd) + '\n'
     lineStart = nextStart
   }
 

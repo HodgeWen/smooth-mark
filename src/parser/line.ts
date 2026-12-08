@@ -86,6 +86,57 @@ export function skipIndent(source: string, start: number, end: number, columns: 
   return index
 }
 
+/**
+ * 一次扫描同时给出行首缩进列数与越过至多 3 列后的内容起点。
+ *
+ * 结果写入共享临时对象：调用方在下一个缩进测量前消费完毕，
+ * 期间不发生递归扫描，免去每行两次缩进遍历与结果对象分配。
+ */
+const indentResult = { indent: 0, contentStart: 0 }
+
+export function measureIndent(
+  source: string,
+  start: number,
+  end: number,
+  baseColumn = 0,
+): { indent: number; contentStart: number } {
+  let index = start
+  let columns = 0
+  let current = baseColumn
+  let skipped = start
+  let removed = 0
+  while (index < end) {
+    const code = source.charCodeAt(index)
+    if (code === CHAR_SPACE) {
+      columns++
+      current++
+      if (removed < 3) {
+        removed++
+        index++
+        skipped = index
+        continue
+      }
+      index++
+      continue
+    }
+    if (code === CHAR_TAB) {
+      const width = 4 - (current & 3)
+      columns += width
+      current += width
+      index++
+      if (removed < 3) {
+        removed += 4 - (removed & 3)
+        skipped = index
+      }
+      continue
+    }
+    break
+  }
+  indentResult.indent = columns
+  indentResult.contentStart = skipped
+  return indentResult
+}
+
 /** 跳过全部行首空白，返回内容起始位置。 */
 export function skipWhitespace(source: string, start: number, end: number): number {
   let index = start
@@ -101,7 +152,14 @@ export interface ConsumedIndent {
   column: number
 }
 
-/** 按相对列消费空白，制表符按绝对列展开。 */
+/**
+ * 按相对列消费空白，制表符按绝对列展开。
+ *
+ * 结果写入共享临时对象：调用方都在下一次消费/测量前消费完毕，
+ * 期间不发生递归扫描，免去每行一次结果对象分配。
+ */
+const consumedResult = { start: 0, column: 0 }
+
 export function consumeIndent(
   source: string,
   start: number,
@@ -127,10 +185,14 @@ export function consumeIndent(
     }
     index++
   }
-  return { start: index, column: current - baseColumn }
+  consumedResult.start = index
+  consumedResult.column = current - baseColumn
+  return consumedResult
 }
 
 /** 从 start 起消费全部空白后的位置与实际列。 */
+const whitespaceResult = { start: 0, column: 0 }
+
 export function measureWhitespace(
   source: string,
   start: number,
@@ -151,7 +213,9 @@ export function measureWhitespace(
     }
     index++
   }
-  return { start: index, column: current - baseColumn }
+  whitespaceResult.start = index
+  whitespaceResult.column = current - baseColumn
+  return whitespaceResult
 }
 
 /**

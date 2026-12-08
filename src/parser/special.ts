@@ -11,12 +11,12 @@ const INLINE_SPECIAL_CODES = [
   96, // backtick
 ]
 
-/** 合并核心语法与扩展触发字符，生成行内扫描查找表。 */
-export function createInlineSpecials(triggers: Uint8Array): Uint8Array {
+/** 合并核心语法、扩展触发与扩展候选字符，生成行内扫描查找表。 */
+export function createInlineSpecials(triggers: Uint8Array, candidates: Uint8Array): Uint8Array {
   const table = new Uint8Array(128)
   for (const code of INLINE_SPECIAL_CODES) table[code] = 1
   for (let code = 0; code < 128; code++) {
-    if (triggers[code] === 1) table[code] = 1
+    if (triggers[code] === 1 || candidates[code] === 1) table[code] = 1
   }
   return table
 }

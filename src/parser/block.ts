@@ -16,10 +16,9 @@ import {
 import {
   findLineBreak,
   isBlankLine,
-  leadingIndent,
   lineContentEnd,
+  measureIndent,
   nextLineStart,
-  skipIndent,
 } from './line'
 import {
   isThematicBreak,
@@ -76,18 +75,27 @@ export interface BlockParseResult {
  */
 export function parseBlocks(source: string, options: BlockParseOptions = {}): BlockParseResult {
   const streamState = options.streamState ?? false
-  const context =
-    options.context ??
-    createContext(
-      options.decodeEntity,
-      options.extensions,
-      options.inlineUnclosed,
-      streamState,
-      streamState ? (options.inlineReuse ?? null) : null,
-    )
+  const inlineReuse = streamState ? (options.inlineReuse ?? null) : null
+  let context: ParseContext
+  let ownsDefaultContext = false
   if (options.context !== undefined) {
-    resetContext(context, streamState ? (options.inlineReuse ?? null) : null, streamState)
+    context = options.context
+  } else {
+    const reused = takeDefaultContext(options, streamState)
+    if (reused !== null) {
+      context = reused
+      ownsDefaultContext = true
+    } else {
+      context = createContext(
+        options.decodeEntity,
+        options.extensions,
+        options.inlineUnclosed,
+        streamState,
+        inlineReuse,
+      )
+    }
   }
+  resetContext(context, inlineReuse, streamState)
   if (options.definitions) {
     for (const definition of options.definitions) {
       if (context.definitions.has(definition.label)) continue
@@ -108,6 +116,8 @@ export function parseBlocks(source: string, options: BlockParseOptions = {}): Bl
     options.resume ?? null,
     true,
   )
+  // 正常完成即释放占用标记；异常路径保持占用，后续调用退回新建上下文。
+  if (ownsDefaultContext) defaultContextBusy = false
   return {
     nodes,
     definitions: context.definitionOrder,
@@ -115,6 +125,54 @@ export function parseBlocks(source: string, options: BlockParseOptions = {}): Bl
     starts,
     inlineReuse: context.capturedInlineReuse ?? [],
   }
+}
+
+/**
+ * 默认上下文按解析选项身份复用：扩展查找表只随选项变化重建一次。
+ *
+ * 解析是同步的，复用要求上下文当前空闲：重入（如 `decodeEntity` 钩子内再调用
+ * 解析）或选项变化时新建独立上下文，绝不共享正在使用中的对象。
+ */
+interface DefaultContextCache {
+  decodeEntity: DecodeEntity | null
+  extensions: readonly ParserExtension[]
+  inlineUnclosed: InlineUnclosedPolicy
+  streamState: boolean
+  context: ParseContext
+}
+
+let defaultContextCache: DefaultContextCache | null = null
+let defaultContextBusy = false
+
+/** `extensions` 缺省时的归一化空表：避免每次调用产生新数组令缓存恒不命中。 */
+const NO_EXTENSIONS: readonly ParserExtension[] = []
+
+function takeDefaultContext(options: BlockParseOptions, streamState: boolean): ParseContext | null {
+  if (defaultContextBusy) return null
+  const decodeEntity = options.decodeEntity ?? null
+  const extensions = options.extensions ?? NO_EXTENSIONS
+  const inlineUnclosed = options.inlineUnclosed ?? 'literal'
+  const cached = defaultContextCache
+  if (
+    cached !== null &&
+    cached.decodeEntity === decodeEntity &&
+    cached.extensions === extensions &&
+    cached.inlineUnclosed === inlineUnclosed &&
+    cached.streamState === streamState
+  ) {
+    defaultContextBusy = true
+    return cached.context
+  }
+  const context = createContext(
+    decodeEntity,
+    extensions,
+    inlineUnclosed,
+    streamState,
+    streamState ? (options.inlineReuse ?? null) : null,
+  )
+  defaultContextCache = { decodeEntity, extensions, inlineUnclosed, streamState, context }
+  defaultContextBusy = true
+  return context
 }
 
 function scanBlocks(
@@ -150,6 +208,7 @@ function scanBlocks(
 
 function scanLevel(state: ScanState): void {
   const source = state.source
+  const hasExtensions = state.context.extensions.length > 0
   let start = 0
   while (start < source.length) {
     // 越过提示目标位置仍未被消费的提示已过期，丢弃以免被后续块误用。
@@ -168,7 +227,8 @@ function scanLevel(state: ScanState): void {
       state.sawBlank = false
     }
 
-    const indent = leadingIndent(source, start, lineEnd, baseAt(state, start))
+    const lineBase = baseAt(state, start)
+    const { indent, contentStart } = measureIndent(source, start, lineEnd, lineBase)
     if (indent >= 4) {
       beginBlock(state, start)
       start = parseIndentedCode(state, start)
@@ -176,7 +236,6 @@ function scanLevel(state: ScanState): void {
       continue
     }
 
-    const contentStart = skipIndent(source, start, lineEnd, 3)
     // 未换行的末行仍可能被后续分片改写，流式状态下保持活跃。
     const lineClosed = state.closed || lineBreak < source.length
     const first = source.charCodeAt(contentStart)
@@ -215,7 +274,7 @@ function scanLevel(state: ScanState): void {
           contentStart,
           lineEnd,
           indent,
-          baseAt(state, start),
+          lineBase,
         )
         if (listMarker) {
           beginBlock(state, start)
@@ -230,7 +289,7 @@ function scanLevel(state: ScanState): void {
         contentStart,
         lineEnd,
         indent,
-        baseAt(state, start),
+        lineBase,
       )
       if (listMarker) {
         beginBlock(state, start)
@@ -239,9 +298,7 @@ function scanLevel(state: ScanState): void {
         continue
       }
     } else if (first === 62) {
-      if (
-        matchBlockquoteMarker(source, contentStart, lineEnd, indent, baseAt(state, start)) !== null
-      ) {
+      if (matchBlockquoteMarker(source, contentStart, lineEnd, indent, lineBase) !== null) {
         beginBlock(state, start)
         start = parseBlockquote(state, start, scanBlocks)
         continue
@@ -252,7 +309,7 @@ function scanLevel(state: ScanState): void {
         contentStart,
         lineEnd,
         indent,
-        baseAt(state, start),
+        lineBase,
       )
       if (listMarker) {
         beginBlock(state, start)
@@ -262,7 +319,7 @@ function scanLevel(state: ScanState): void {
       }
     }
 
-    if (state.context.extensions.length > 0) {
+    if (hasExtensions) {
       const extension = matchBlockExtension(state, contentStart, lineEnd, nextStart)
       if (extension !== null) {
         beginBlock(state, start)

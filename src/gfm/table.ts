@@ -149,13 +149,20 @@ function createRow(
   const children: TableCellNode[] = []
   for (let index = 0; index < align.length; index++) {
     const cellAlign = align[index]
+    // 去首尾空白内联：每个单元格一次，trimSpace 的调用开销可观。
+    let cell = cells[index] ?? ''
+    let start = 0
+    let end = cell.length
+    while (start < end && isSpaceOrTab(cell.charCodeAt(start))) start++
+    while (end > start && isSpaceOrTab(cell.charCodeAt(end - 1))) end--
+    if (start !== 0 || end !== cell.length) cell = cell.slice(start, end)
     children.push({
       id: state.context.nextId++,
       version: 0,
       closed,
       type: 'tableCell',
       align: cellAlign,
-      children: parseInline(unescapePipes(trimSpace(cells[index] ?? '')), state.context, {
+      children: parseInline(unescapePipes(cell), state.context, {
         closed,
         streamReuse: state.context.trackStreamState,
       }),

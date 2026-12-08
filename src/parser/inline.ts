@@ -127,13 +127,12 @@ export function parseInline(
     return copies
   }
   const checkpoint = reused === null ? null : reuseCheckpoint(reused, source.length)
-  /** 各扩展下一次可能命中的位置；仅当扫描越过时重新计算。 */
-  const candidates = inlineExtensions.map(() => -1)
   const nodes: InlineNode[] =
     checkpoint === null ? [] : cloneInlineNodes(reused!.nodes.slice(0, checkpoint.nodeCount))
-  const checkpoints: InlineReuseCheckpoint[] =
+  /** 稳定前缀检查点；仅流式复用记录，非流式解析保持 null 不分配。 */
+  let checkpoints: InlineReuseCheckpoint[] | null =
     checkpoint === null || reused === null
-      ? []
+      ? null
       : reused.checkpoints.slice(0, reused.checkpoints.indexOf(checkpoint) + 1)
   const length = source.length
   let buffer = ''
@@ -146,29 +145,27 @@ export function parseInline(
   /** 末尾节点由行内扩展产出；其结束位置可能随后续文本延伸（如裸链接吸收 `.`），之后的位置不是稳定前缀。 */
   let afterExtension = false
 
-  const flushText = (): void => {
-    if (buffer.length === 0) return
-    nodes.push(createTextNode(context, buffer, closed))
-    buffer = ''
-    trailingLiteralWhitespace = 0
-  }
-
-  const recordCheckpoint = (): void => {
-    if (!streamReuse || dirty || buffer.length > 0) return
-    if (tail !== null && hasOpenDelimiter(tail)) return
-    const last = nodes[nodes.length - 1]
-    if (last !== undefined && (last.type === 'text' || afterExtension)) return
-    const previous = checkpoints[checkpoints.length - 1]
-    if (previous !== undefined && previous.sourceLength === index) return
-    mergeTextNodes(nodes)
-    checkpoints.push({ sourceLength: index, nodeCount: nodes.length })
-  }
-
   while (index < length) {
-    if (streamReuse) recordCheckpoint()
+    // 循环体内不定义闭包：让 buffer/index 等热点变量保持在局部寄存器。
+    if (
+      streamReuse &&
+      !dirty &&
+      buffer.length === 0 &&
+      (tail === null || !hasOpenDelimiter(tail))
+    ) {
+      const last = nodes[nodes.length - 1]
+      if (last === undefined || (last.type !== 'text' && !afterExtension)) {
+        const list = (checkpoints ??= [])
+        const previous = list[list.length - 1]
+        if (previous === undefined || previous.sourceLength !== index) {
+          mergeTextNodes(nodes)
+          list.push({ sourceLength: index, nodeCount: nodes.length })
+        }
+      }
+    }
     // 本轮若由核心语法或文本推进，末尾节点就不再来自扩展。
     afterExtension = false
-    const stop = nextInlineStop(source, index, context, candidates)
+    const stop = nextInlineStop(source, index, context)
     if (stop > index) {
       buffer += source.slice(index, stop)
       let trailing = 0
@@ -182,16 +179,19 @@ export function parseInline(
       continue
     }
 
+    const code = source.charCodeAt(index)
     if (inlineExtensions.length > 0) {
-      const extension = matchInlineExtension(source, index, context, closed)
-      if (extension !== null) {
-        flushText()
-        nodes.push(extension.node)
-        afterExtension = true
-        index = extension.end
-        continue
+      if (context.inlineMatchable[code] === 1) {
+        const extension = matchInlineExtension(source, index, context, closed)
+        if (extension !== null) {
+          buffer = flushTextBuffer(nodes, context, buffer, closed)
+          trailingLiteralWhitespace = 0
+          nodes.push(extension.node)
+          afterExtension = true
+          index = extension.end
+          continue
+        }
       }
-      const code = source.charCodeAt(index)
       if (
         context.inlineReuseUnrestricted ||
         (context.inlineReuseOpeners !== null &&
@@ -201,165 +201,163 @@ export function parseInline(
         dirty = true
       }
     }
-
-    const code = source.charCodeAt(index)
-    if (code === CHAR_BACKTICK) {
-      const span = matchCodeSpan(source, index)
-      if (span === null) {
-        const runEnd = scanBacktickRun(source, index)
-        if (optimistic) {
-          const unclosed = matchUnclosedCodeSpan(source, index)
-          if (unclosed !== null) {
-            flushText()
-            nodes.push(createCodeSpanNode(context, unclosedCodeSpanValue(source, unclosed), closed))
-            index = unclosed.end
-            continue
+    switch (code) {
+      case CHAR_BACKTICK: {
+        const span = matchCodeSpan(source, index)
+        if (span === null) {
+          const runEnd = scanBacktickRun(source, index)
+          if (optimistic) {
+            const unclosed = matchUnclosedCodeSpan(source, index)
+            if (unclosed !== null) {
+              buffer = flushTextBuffer(nodes, context, buffer, closed)
+              trailingLiteralWhitespace = 0
+              nodes.push(createCodeSpanNode(context, unclosedCodeSpanValue(source, unclosed), closed))
+              index = unclosed.end
+              continue
+            }
           }
-        }
-        dirty = true
-        buffer += source.slice(index, runEnd)
-        trailingLiteralWhitespace = 0
-        index = runEnd
-        continue
-      }
-      flushText()
-      nodes.push(createCodeSpanNode(context, codeSpanValue(source, span), closed))
-      index = span.end
-      continue
-    }
-
-    if (code === CHAR_OPEN_BRACKET) {
-      const link = parseLinkOrImage(source, index, context, closed, false)
-      if (link !== null) {
-        flushText()
-        nodes.push(link.node)
-        index = link.end
-        continue
-      }
-      dirty = true
-      buffer += '['
-      trailingLiteralWhitespace = 0
-      index++
-      continue
-    }
-
-    if (
-      code === CHAR_EXCLAMATION &&
-      index + 1 < length &&
-      source.charCodeAt(index + 1) === CHAR_OPEN_BRACKET
-    ) {
-      const image = parseLinkOrImage(source, index + 1, context, closed, true)
-      if (image !== null) {
-        flushText()
-        nodes.push(image.node)
-        index = image.end
-        continue
-      }
-      dirty = true
-      buffer += '!['
-      trailingLiteralWhitespace = 0
-      index += 2
-      continue
-    }
-
-    if (code === CHAR_LT) {
-      const autolink = matchAutolink(source, index)
-      if (autolink !== null) {
-        flushText()
-        nodes.push(createAutolinkNode(context, autolink.destination, autolink.value, closed))
-        index = autolink.end
-        continue
-      }
-      dirty = true
-      buffer += '<'
-      trailingLiteralWhitespace = 0
-      index++
-      continue
-    }
-
-    if (code === CHAR_BACKSLASH) {
-      const next = index + 1
-      if (next < length && source.charCodeAt(next) === CHAR_LF) {
-        flushText()
-        nodes.push(createBreakNode(context, closed))
-        index = next + 1
-        continue
-      }
-      if (next < length && isAsciiPunctuation(source.charCodeAt(next))) {
-        buffer += source[next]
-        trailingLiteralWhitespace = 0
-        index = next + 1
-        continue
-      }
-      buffer += '\\'
-      trailingLiteralWhitespace = 0
-      index++
-      continue
-    }
-
-    if (code === CHAR_AMPERSAND) {
-      const entity = matchEntity(source, index, context.decodeEntity)
-      if (entity !== null) {
-        buffer += entity.value
-        trailingLiteralWhitespace = 0
-        index = entity.end
-        continue
-      }
-      dirty = true
-      buffer += '&'
-      trailingLiteralWhitespace = 0
-      index++
-      continue
-    }
-
-    if (code === CHAR_ASTERISK || code === CHAR_UNDERSCORE) {
-      const runEnd = scanDelimiterRun(source, index, code)
-      flushText()
-      if (optimistic && runEnd === length) {
-        const opener = findTrailingOpener(tail, code)
-        const runLength = runEnd - index
-        if (
-          opener !== null &&
-          runLength < opener.length &&
-          delimiterFlanking(source, index, runEnd, code).canClose
-        ) {
-          // 末尾不足长度的闭合串视为最终闭合串的前半段，按开启符剩余长度补全。
-          const closer = createSyntheticCloser(context, code, opener.length, closed, tail)
-          nodes.push(closer.node)
-          tail = closer
-          tail = processEmphasis(nodes, closer, context, closed)
+          dirty = true
+          buffer += source.slice(index, runEnd)
+          trailingLiteralWhitespace = 0
           index = runEnd
           continue
         }
+        buffer = flushTextBuffer(nodes, context, buffer, closed)
+        trailingLiteralWhitespace = 0
+        nodes.push(createCodeSpanNode(context, codeSpanValue(source, span), closed))
+        index = span.end
+        continue
       }
-      const node = createTextNode(context, source.slice(index, runEnd), closed)
-      nodes.push(node)
-      const delimiter = createDelimiter(source, index, runEnd, code, node, tail)
-      tail = delimiter
-      if (delimiter.canClose) tail = processEmphasis(nodes, delimiter, context, closed)
-      index = runEnd
-      continue
-    }
-
-    if (code === CHAR_LF) {
-      const spaces = countPrecedingSpaces(source, index)
-      if (spaces > 0) buffer = buffer.slice(0, buffer.length - spaces)
-      trailingLiteralWhitespace = 0
-      if (spaces >= 2) {
-        flushText()
-        nodes.push(createBreakNode(context, closed))
-      } else {
-        buffer += '\n'
+      case CHAR_OPEN_BRACKET: {
+        const link = parseLinkOrImage(source, index, context, closed, false)
+        if (link !== null) {
+          buffer = flushTextBuffer(nodes, context, buffer, closed)
+          trailingLiteralWhitespace = 0
+          nodes.push(link.node)
+          index = link.end
+          continue
+        }
+        dirty = true
+        buffer += '['
+        trailingLiteralWhitespace = 0
+        index++
+        continue
       }
-      index++
-      continue
-    }
-
-    if (code === CHAR_SPACE || code === CHAR_TAB) {
-      buffer += source[index]
-      trailingLiteralWhitespace++
-      index++
-      continue
+      case CHAR_EXCLAMATION:
+        if (index + 1 < length && source.charCodeAt(index + 1) === CHAR_OPEN_BRACKET) {
+          const image = parseLinkOrImage(source, index + 1, context, closed, true)
+          if (image !== null) {
+            buffer = flushTextBuffer(nodes, context, buffer, closed)
+            trailingLiteralWhitespace = 0
+            nodes.push(image.node)
+            index = image.end
+            continue
+          }
+          dirty = true
+          buffer += '!['
+          trailingLiteralWhitespace = 0
+          index += 2
+          continue
+        }
+        break
+      case CHAR_LT: {
+        const autolink = matchAutolink(source, index)
+        if (autolink !== null) {
+          buffer = flushTextBuffer(nodes, context, buffer, closed)
+          trailingLiteralWhitespace = 0
+          nodes.push(createAutolinkNode(context, autolink.destination, autolink.value, closed))
+          index = autolink.end
+          continue
+        }
+        dirty = true
+        buffer += '<'
+        trailingLiteralWhitespace = 0
+        index++
+        continue
+      }
+      case CHAR_BACKSLASH: {
+        const next = index + 1
+        if (next < length && source.charCodeAt(next) === CHAR_LF) {
+          buffer = flushTextBuffer(nodes, context, buffer, closed)
+          trailingLiteralWhitespace = 0
+          nodes.push(createBreakNode(context, closed))
+          index = next + 1
+          continue
+        }
+        if (next < length && isAsciiPunctuation(source.charCodeAt(next))) {
+          buffer += source[next]
+          trailingLiteralWhitespace = 0
+          index = next + 1
+          continue
+        }
+        buffer += '\\'
+        trailingLiteralWhitespace = 0
+        index++
+        continue
+      }
+      case CHAR_AMPERSAND: {
+        const entity = matchEntity(source, index, context.decodeEntity)
+        if (entity !== null) {
+          buffer += entity.value
+          trailingLiteralWhitespace = 0
+          index = entity.end
+          continue
+        }
+        dirty = true
+        buffer += '&'
+        trailingLiteralWhitespace = 0
+        index++
+        continue
+      }
+      case CHAR_ASTERISK:
+      case CHAR_UNDERSCORE: {
+        const runEnd = scanDelimiterRun(source, index, code)
+        buffer = flushTextBuffer(nodes, context, buffer, closed)
+        trailingLiteralWhitespace = 0
+        if (optimistic && runEnd === length) {
+          const opener = findTrailingOpener(tail, code)
+          const runLength = runEnd - index
+          if (
+            opener !== null &&
+            runLength < opener.length &&
+            delimiterFlanking(source, index, runEnd, code).canClose
+          ) {
+            // 末尾不足长度的闭合串视为最终闭合串的前半段，按开启符剩余长度补全。
+            const closer = createSyntheticCloser(context, code, opener.length, closed, tail)
+            nodes.push(closer.node)
+            tail = closer
+            tail = processEmphasis(nodes, closer, context, closed)
+            index = runEnd
+            continue
+          }
+        }
+        const node = createTextNode(context, source.slice(index, runEnd), closed)
+        nodes.push(node)
+        const delimiter = createDelimiter(source, index, runEnd, code, node, tail)
+        tail = delimiter
+        if (delimiter.canClose) tail = processEmphasis(nodes, delimiter, context, closed)
+        index = runEnd
+        continue
+      }
+      case CHAR_LF: {
+        const spaces = countPrecedingSpaces(source, index)
+        if (spaces > 0) buffer = buffer.slice(0, buffer.length - spaces)
+        trailingLiteralWhitespace = 0
+        if (spaces >= 2) {
+          buffer = flushTextBuffer(nodes, context, buffer, closed)
+          nodes.push(createBreakNode(context, closed))
+        } else {
+          buffer += '\n'
+        }
+        index++
+        continue
+      }
+      case CHAR_SPACE:
+      case CHAR_TAB:
+        buffer += source[index]
+        trailingLiteralWhitespace++
+        index++
+        continue
     }
 
     buffer += source[index]
@@ -370,7 +368,7 @@ export function parseInline(
   if (trimTrailing && trailingLiteralWhitespace > 0) {
     buffer = buffer.slice(0, buffer.length - trailingLiteralWhitespace)
   }
-  flushText()
+  buffer = flushTextBuffer(nodes, context, buffer, closed)
   if (optimistic) closeOpenDelimiters(context, nodes, tail, closed)
   mergeTextNodes(nodes)
   if (streamReuse) {
@@ -379,10 +377,21 @@ export function parseInline(
       closed,
       definitions: context.definitionOrder.length,
       nodes,
-      checkpoints,
+      checkpoints: checkpoints ?? [],
     })
   }
   return nodes
+}
+
+/** 把累计文本缓冲落为文本节点；返回空串供调用方回写 `buffer`。 */
+function flushTextBuffer(
+  nodes: InlineNode[],
+  context: ParseContext,
+  buffer: string,
+  closed: boolean,
+): string {
+  if (buffer.length !== 0) nodes.push(createTextNode(context, buffer, closed))
+  return ''
 }
 
 /**
@@ -430,38 +439,73 @@ function hasOpenDelimiter(tail: DelimiterRun | null): boolean {
 /**
  * 返回下一个需要逐字符处理的位置。
  *
- * 普通 ASCII 文本连续段可整体切片；扩展通过 `nextCandidate` 声明自己的
- * 下一个可能命中位置，未提供时退回逐字符尝试。
+ * 普通 ASCII 文本连续段可整体切片；扩展触发字符与候选触发字符都并入同一张
+ * 查找表，扫描单遍完成。候选触发字符处由 `checkCandidate` 就地确认：确认
+ * 失败继续直扫，确认命中的候选起点（可能回退到窗口内更早位置）成为停点。
  */
-function nextInlineStop(
-  source: string,
-  index: number,
-  context: ParseContext,
-  candidates: number[],
-): number {
+function nextInlineStop(source: string, index: number, context: ParseContext): number {
   if (context.inlineUnrestricted) return index
   const length = source.length
   const specials = context.inlineSpecials
+  const candidateSpecials = context.inlineCandidateSpecials
+  const aheadSpecials = context.inlineAheadSpecials
+  const triggers = context.inlineTriggers
   let stop = index
   while (stop < length) {
     const code = source.charCodeAt(stop)
-    if (code < 128 && specials[code] === 1) break
+    if (code >= 128 || specials[code] !== 1) {
+      stop++
+      continue
+    }
+    if (candidateSpecials[code] !== 1) {
+      // 候选起点可能停点之前（如邮箱本地部分跨 `_`），先跨停点确认再真正停下。
+      if (aheadSpecials[code] === 1) {
+        const candidate = confirmInlineAhead(source, stop, index, context)
+        if (candidate >= 0) return candidate <= index ? index : candidate
+      }
+      break
+    }
+    const candidate = confirmInlineCandidate(source, stop, index, context)
+    if (candidate >= 0) return candidate <= index ? index : candidate
+    if (triggers[code] === 1) break
     stop++
   }
-  if (stop === index) return index
-  const extensions = context.inlineExtensions
-  for (let position = 0; position < extensions.length; position++) {
-    const nextCandidate = extensions[position]!.nextCandidate
-    if (nextCandidate === undefined) continue
-    let candidate = candidates[position]!
-    if (candidate < index) {
-      candidate = nextCandidate(source, index)
-      candidates[position] = candidate
-    }
-    if (candidate <= index) return index
-    if (candidate < stop) stop = candidate
-  }
   return stop
+}
+
+/** 依次询问各扩展的候选确认，返回最早的候选起点；全部否定返回 -1。 */
+function confirmInlineCandidate(
+  source: string,
+  position: number,
+  index: number,
+  context: ParseContext,
+): number {
+  const candidates = context.inlineCandidates
+  const first = candidates[0]
+  if (first === undefined) return -1
+  if (candidates.length === 1) return first.checkCandidate!(source, position, index)
+  let best = -1
+  for (let entry = 0; entry < candidates.length; entry++) {
+    const found = candidates[entry]!.checkCandidate!(source, position, index)
+    if (found >= 0 && (best < 0 || found < best)) best = found
+  }
+  return best
+}
+
+/** 在核心特殊停点处跨停点确认候选；返回最早的候选起点或 -1。 */
+function confirmInlineAhead(
+  source: string,
+  position: number,
+  index: number,
+  context: ParseContext,
+): number {
+  const extensions = context.inlineAheadExtensions
+  let best = -1
+  for (let entry = 0; entry < extensions.length; entry++) {
+    const found = extensions[entry]!.checkAhead!(source, position, index)
+    if (found >= 0 && (best < 0 || found < best)) best = found
+  }
+  return best
 }
 
 function matchCodeSpan(source: string, start: number): CodeSpanBounds | null {
@@ -613,7 +657,14 @@ function createDelimiter(
   return delimiter
 }
 
-/** 按定界符两侧字符计算可开启/可闭合状态。 */
+/**
+ * 按定界符两侧字符计算可开启/可闭合状态。
+ *
+ * 结果写入共享临时对象：两处调用都在下一次解析动作前消费完毕，
+ * 期间不发生递归解析，避免每次定界符运行分配结果对象。
+ */
+const flankingResult = { canOpen: false, canClose: false }
+
 function delimiterFlanking(
   source: string,
   start: number,
@@ -630,12 +681,11 @@ function delimiterFlanking(
     !afterWhitespace && (!afterPunctuation || beforeWhitespace || beforePunctuation)
   const rightFlanking =
     !beforeWhitespace && (!beforePunctuation || afterWhitespace || afterPunctuation)
-  return {
-    canOpen:
-      char === CHAR_ASTERISK ? leftFlanking : leftFlanking && (!rightFlanking || beforePunctuation),
-    canClose:
-      char === CHAR_ASTERISK ? rightFlanking : rightFlanking && (!leftFlanking || afterPunctuation),
-  }
+  flankingResult.canOpen =
+    char === CHAR_ASTERISK ? leftFlanking : leftFlanking && (!rightFlanking || beforePunctuation)
+  flankingResult.canClose =
+    char === CHAR_ASTERISK ? rightFlanking : rightFlanking && (!leftFlanking || afterPunctuation)
+  return flankingResult
 }
 
 /** 反复用当前闭合定界符配对可开启的同字符定界符，返回新的栈尾。 */
@@ -686,26 +736,33 @@ function matchEmphasis(
   closed: boolean,
 ): DelimiterRun | null {
   const use = opener.length >= 2 && closer.length >= 2 ? 2 : 1
-  const openerIndex = nodes.indexOf(opener.node)
+  // opener 一定在 closer 之前且相距不远，从 closer 下标反向找，省去全数组前扫。
   const closerIndex = nodes.indexOf(closer.node)
-  const children = mergeTextNodes(nodes.slice(openerIndex + 1, closerIndex))
+  const openerIndex = nodes.lastIndexOf(opener.node, closerIndex)
 
   opener.length -= use
   closer.length -= use
 
-  const replacement: InlineNode[] = []
+  // 直接 splice 出中间节点，避免 slice 与替换数组的两次分配。
+  const middle = closerIndex - openerIndex - 1
+  const children =
+    middle > 0 ? mergeTextNodes(nodes.splice(openerIndex + 1, middle)) : []
+  let at = openerIndex
   if (opener.length > 0) {
     opener.node.value = delimiterText(opener.char, opener.length)
-    replacement.push(opener.node)
+    at = openerIndex + 1
+  } else {
+    nodes.splice(openerIndex, 1)
   }
   if (children.length > 0) {
-    replacement.push(createEmphasisNode(context, children, use === 2, closed))
+    nodes.splice(at, 0, createEmphasisNode(context, children, use === 2, closed))
+    at++
   }
   if (closer.length > 0) {
     closer.node.value = delimiterText(closer.char, closer.length)
-    replacement.push(closer.node)
+  } else {
+    nodes.splice(at, 1)
   }
-  nodes.splice(openerIndex, closerIndex - openerIndex + 1, ...replacement)
 
   // 被包裹的定界符不再与外侧配对，直接丢弃其栈记录。
   let between = opener.next

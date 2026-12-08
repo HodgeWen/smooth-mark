@@ -22,7 +22,7 @@ export interface InlineExtensionMatch {
 
 /** 行内扩展解析器；在每个行内扫描位置优先尝试。 */
 export interface InlineExtension {
-  /** 可在行内任意位置触发的字符；与 `nextCandidate` 配合声明扩展的候选位置。 */
+  /** 扩展自身语法必然出现的触发字符；扫描在每个该字符处尝试 `match`。 */
   triggers?: string
   /**
    * 声明惰性分片追加快路径不可能命中该扩展。
@@ -42,11 +42,35 @@ export interface InlineExtension {
    */
   reuseOpeners?: string
   /**
-   * 返回 `index` 之后下一个可能匹配的位置。
-   *
-   * 没有 `triggers` 也没有本方法时，行内扫描会退回逐字符尝试。
+   * 可能预示匹配起点的字符；并入行内扫描查找表，命中时调用 `checkCandidate`
+   * 确认。确认失败则继续直扫，普通文本不因此被二次扫描。不得与 `triggers`
+   * 重叠（重叠字符按 `triggers` 语义处理即可，候选确认只会多做一次否定判断）。
    */
-  nextCandidate?(this: void, source: string, index: number): number
+  candidateTriggers?: string
+  /**
+   * 在 `candidateTriggers` 字符处确认候选。
+   *
+   * 返回候选匹配的起点：通常就是 `position`，也可能回退到窗口内更早的位置
+   * （如邮箱本地部分起点），但不得小于 `index`；确认失败返回 -1，扫描继续直扫。
+   */
+  checkCandidate?(this: void, source: string, position: number, index: number): number
+  /**
+   * `match` 可能返回非 null 的全部起始字符。
+   *
+   * 行内扫描据此跳过不可能命中的停点（换行、与扩展无关的核心特殊字符），
+   * 省去每次停点的匹配分发。未声明时保守地视为任意字符都可能命中；
+   * 含非 ASCII 起始字符时同样按未声明处理（查找表只覆盖 ASCII）。
+   */
+  matchTriggers?: string
+  /**
+   * 候选起点可能落在核心特殊字符之前、而确认依据（如邮箱的 `@`）在其后的语法，
+   * 声明这些核心特殊字符；扫描在它们处停下时先调用 `checkAhead` 跨停点确认。
+   * 例如 `_` 既是核心定界符又是邮箱本地字符，`a_b@x.com` 的候选起点 `a`
+   * 在 `_` 之前，需越过 `_` 看到 `@` 才能确认。
+   */
+  aheadTriggers?: string
+  /** 在 `aheadTriggers` 停点处跨停点确认候选；返回候选起点或 -1，约定同 `checkCandidate`。 */
+  checkAhead?(this: void, source: string, position: number, index: number): number
   match(
     source: string,
     index: number,
@@ -103,14 +127,23 @@ function blockMayStart(
   const triggers = block.triggers
   if (triggers === undefined) return true
   if (block.triggerAnywhere === true) {
+    // 限定在行内扫描：indexOf 会越过行尾继续向前，令无触发字符的行多扫全文。
     for (let index = 0; index < triggers.length; index++) {
-      const found = source.indexOf(triggers[index]!, start)
-      if (found >= 0 && found < lineEnd) return true
+      const code = triggers.charCodeAt(index)
+      for (let cursor = start; cursor < lineEnd; cursor++) {
+        if (source.charCodeAt(cursor) === code) return true
+      }
     }
     return false
   }
-  const first = source[start]
-  return first !== undefined && triggers.includes(first)
+  return includesTriggerCode(triggers, source.charCodeAt(start))
+}
+
+function includesTriggerCode(triggers: string, code: number): boolean {
+  for (let index = 0; index < triggers.length; index++) {
+    if (triggers.charCodeAt(index) === code) return true
+  }
+  return false
 }
 
 /** 按注册顺序返回首个命中的行内扩展。 */
@@ -129,12 +162,17 @@ export function matchInlineExtension(
 
 /** 按注册顺序返回首个命中的任务列表标记。 */
 export function matchTaskList(context: ParseContext, text: string): TaskListMatch | null {
-  const first = text.charAt(0)
+  const first = text.charCodeAt(0)
   for (const extension of context.extensions) {
     const taskList = extension.taskList
     if (taskList === undefined) continue
     const triggers = taskList.triggers
-    if (triggers !== undefined && (first === '' || !triggers.includes(first))) continue
+    if (
+      triggers !== undefined &&
+      (Number.isNaN(first) || !includesTriggerCode(triggers, first))
+    ) {
+      continue
+    }
     const match = taskList.match(text)
     if (match !== null) return match
   }

@@ -17,6 +17,7 @@ const CHAR_BACKSLASH = 92
 export const mathInline: InlineExtension = {
   triggers: '$',
   reuseOpeners: '$',
+  matchTriggers: '$',
   match(source, index, context, closed) {
     if (source.charCodeAt(index) !== CHAR_DOLLAR) return null
     const double = source.charCodeAt(index + 1) === CHAR_DOLLAR

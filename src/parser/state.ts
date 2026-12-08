@@ -25,6 +25,18 @@ export interface ParseContext {
   inlineExtensions: readonly InlineExtension[]
   /** 核心语法与扩展触发字符合并后的行内扫描查找表。 */
   inlineSpecials: Uint8Array
+  /** 扩展自身语法的触发字符表；扫描确认候选失败时判断是否仍需停下尝试。 */
+  inlineTriggers: Uint8Array
+  /** 扩展候选触发字符表；命中时由 `inlineCandidates` 确认。 */
+  inlineCandidateSpecials: Uint8Array
+  /** 声明了 `checkCandidate` 的行内扩展，按注册顺序排列；空表时无候选确认。 */
+  inlineCandidates: readonly InlineExtension[]
+  /** 需要在核心特殊停点处跨停点确认候选的字符表。 */
+  inlineAheadSpecials: Uint8Array
+  /** 声明了 `checkAhead` 的行内扩展，按注册顺序排列。 */
+  inlineAheadExtensions: readonly InlineExtension[]
+  /** 各扩展 `match` 可能命中的起始字符合并表；命中为 0 的停点直接跳过匹配。 */
+  inlineMatchable: Uint8Array
   /** 是否存在无法用触发字符/候选位置快速跳过的行内扩展。 */
   inlineUnrestricted: boolean
   /** 行内未闭合语法策略；块闭合后仍按同一策略解释未闭合语法。 */
@@ -89,6 +101,9 @@ export function baseAt(state: ScanState, lineStart: number): number {
   return state.lineBases?.get(lineStart) ?? 0
 }
 
+/** 有扩展未声明 `matchTriggers` 时的保守查找表：任意停点都尝试匹配。 */
+const ALL_MATCHABLE = new Uint8Array(128).fill(1)
+
 /** 复用流式解析上下文：只重置每次解析都会变化的状态，保留扩展查找表。 */
 export function resetContext(
   context: ParseContext,
@@ -114,7 +129,13 @@ export function createContext(
   inlineReuse: readonly InlineReuseHint[] | null = null,
 ): ParseContext {
   const inlineExtensions: InlineExtension[] = []
+  const inlineCandidates: InlineExtension[] = []
+  const inlineAheadExtensions: InlineExtension[] = []
   const inlineTriggers = new Uint8Array(128)
+  const candidateSpecials = new Uint8Array(128)
+  const aheadSpecials = new Uint8Array(128)
+  const inlineMatchable = new Uint8Array(128)
+  let matchableUnrestricted = false
   const reuseOpeners = trackStreamState ? new Uint8Array(128) : null
   let inlineUnrestricted = false
   let reuseUnrestricted = false
@@ -123,18 +144,44 @@ export function createContext(
     const inline = extension.inline
     inlineExtensions.push(inline)
     const triggers = inline.triggers
-    if (triggers !== undefined) {
-      if (triggers.length === 0 && inline.nextCandidate === undefined) {
-        inlineUnrestricted = true
-      }
-      for (let index = 0; index < triggers.length; index++) {
-        const code = triggers.charCodeAt(index)
+    const hasTriggers = triggers !== undefined && triggers.length > 0
+    const candidates = inline.candidateTriggers
+    const hasCandidates = candidates !== undefined && candidates.length > 0 && inline.checkCandidate !== undefined
+    const ahead = inline.aheadTriggers
+    const hasAhead = ahead !== undefined && ahead.length > 0 && inline.checkAhead !== undefined
+    if (hasTriggers) {
+      for (let index = 0; index < triggers!.length; index++) {
+        const code = triggers!.charCodeAt(index)
         if (code < 128) inlineTriggers[code] = 1
         else inlineUnrestricted = true
       }
-    } else if (inline.nextCandidate === undefined) {
-      inlineUnrestricted = true
     }
+    if (hasCandidates) {
+      inlineCandidates.push(inline)
+      for (let index = 0; index < candidates!.length; index++) {
+        const code = candidates!.charCodeAt(index)
+        if (code < 128) candidateSpecials[code] = 1
+        else inlineUnrestricted = true
+      }
+    }
+    if (hasAhead) {
+      inlineAheadExtensions.push(inline)
+      for (let index = 0; index < ahead!.length; index++) {
+        const code = ahead!.charCodeAt(index)
+        if (code < 128) aheadSpecials[code] = 1
+      }
+    }
+    const matchTriggers = inline.matchTriggers
+    if (matchTriggers === undefined) {
+      matchableUnrestricted = true
+    } else {
+      for (let index = 0; index < matchTriggers.length; index++) {
+        const code = matchTriggers.charCodeAt(index)
+        if (code < 128) inlineMatchable[code] = 1
+        else matchableUnrestricted = true
+      }
+    }
+    if (!hasTriggers && !hasCandidates) inlineUnrestricted = true
     if (reuseOpeners === null) continue
     const openers = inline.reuseOpeners
     if (openers !== undefined) {
@@ -163,7 +210,13 @@ export function createContext(
     decodeEntity,
     extensions,
     inlineExtensions,
-    inlineSpecials: createInlineSpecials(inlineTriggers),
+    inlineSpecials: createInlineSpecials(inlineTriggers, candidateSpecials),
+    inlineTriggers,
+    inlineCandidateSpecials: candidateSpecials,
+    inlineCandidates,
+    inlineAheadSpecials: aheadSpecials,
+    inlineAheadExtensions,
+    inlineMatchable: matchableUnrestricted ? ALL_MATCHABLE : inlineMatchable,
     inlineUnrestricted,
     inlineUnclosed,
     inlineReuseOpeners: reuseOpeners,
