@@ -38,7 +38,7 @@ smoth-mark/
 | container | `src/container/` | 可选自定义块级容器：可配置定界符、名称校验与参数提取、嵌套与未闭合延续 | `src/container/index.ts` |
 | model | `src/model/` | 节点类型、`ParseOptions` / `RenderOptions` / `EngineOptions`、`MarkdownEngine`、`MarkdownRenderer`、渲染器契约等共享类型 | `src/model/index.ts` |
 | tests | `tests/` | 单元测试、GFM/数学/原始 HTML/自定义容器 fixtures、流式分片一致性（含随机文档中间态不变量）、追加快路径与中间态回归、块级续解析与窗口复杂度、闭合节点冻结、行内未闭合双模式、渲染分发/缓存、消费者入口导出测试 | `tests/` |
-| size-script | `scripts/size.mjs` | 构建后生成消费者入口，用 Bun 分别打包 base / +GFM / 全部扩展，统计 gzip 并断言基础产物不含可选语法标记、体积递增 | `scripts/size.mjs` |
+| size-script | `scripts/size.mjs` | 构建后生成消费者入口，用 Bun 分别打包 base / +GFM / 全部扩展，统计 gzip 并断言基础产物不含可选语法标记、体积递增且各口径不超预算（基线 + 1 KB） | `scripts/size.mjs` |
 | benchmarks | `benchmarks/` | 10 KB / 50 KB 文档的一次性 `parseMarkdown` 与 4/8/16 字符分片流式基准（累计耗时、单片 p50/p95/max），同机对比 marked / markdown-it / markdown-it-ts / remark / lezer / commonmark / streaming-markdown，长活跃块线性度（围栏/列表/容器/长段落的 2N/N 门槛），以及闭合后写入复杂度与渲染缓存随文档增长验证；基线稳态对照（性能验收唯一测法）：基线提交 src 副本导出到仓库外（副本不进仓库）、同进程多版本动态导入对照（8 场景、1200 批中位加速比、单片采样）与 3 遍结果 JSON 汇总 | `benchmarks/index.ts`、`benchmarks/competitors.ts`、`benchmarks/compare.ts`、`benchmarks/baseline.ts`、`benchmarks/summarize.ts` |
 | demo | `demo/` | 流式播放、节点画廊、性能基准页面；流式预览用 `changes` + `renderNode` 按顶层块增量更新 DOM，编辑态使用 `parseMarkdown` | `demo/main.js` |
 
