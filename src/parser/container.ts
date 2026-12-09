@@ -97,6 +97,14 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
   let innerDirty = true
   let lazyOpen = false
   let inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
+  /** 收行：行文本入列并增量拼接 `built`（行间 `'\n'`），同步惰性与列基线记录。 */
+  const addLine = (text: string, lazy: boolean, base: number, at: number): void => {
+    lines.push(text)
+    built = lines.length === 1 ? text : built + '\n' + text
+    lazyLines.push(lazy)
+    lineBases.push(base)
+    lineStarts.push(at)
+  }
 
   let lineBreak = 0
   let lineEnd = 0
@@ -121,12 +129,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
         terminated = true
         break
       }
-      const lazyText = source.slice(lineStart, lineEnd)
-      lines.push(lazyText)
-      built = lines.length === 1 ? lazyText : built + '\n' + lazyText
-      lazyLines.push(true)
-      lineBases.push(baseAt(state, lineStart))
-      lineStarts.push(lineStart)
+      addLine(source.slice(lineStart, lineEnd), true, baseAt(state, lineStart), lineStart)
       trailingBreak = lineBreak < source.length
       lineStart = nextStart
       continue
@@ -137,18 +140,18 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     if (indent <= 3) {
       const marker = matchBlockquoteMarker(source, contentStart, lineEnd, indent, lineBase)
       if (marker !== null) {
-        const text = extractContent(
-          source,
-          marker.contentStart,
-          lineEnd,
-          marker.contentColumn,
-          marker.contentBaseColumn,
+        addLine(
+          extractContent(
+            source,
+            marker.contentStart,
+            lineEnd,
+            marker.contentColumn,
+            marker.contentBaseColumn,
+          ),
+          state.lazyStarts?.has(lineStart) === true,
+          lineBase + marker.contentBaseColumn,
+          lineStart,
         )
-        lines.push(text)
-        built = lines.length === 1 ? text : built + '\n' + text
-        lazyLines.push(state.lazyStarts?.has(lineStart) === true)
-        lineBases.push(lineBase + marker.contentBaseColumn)
-        lineStarts.push(lineStart)
         trailingBreak = lineBreak < source.length
         innerDirty = true
         lineStart = nextStart
@@ -166,12 +169,12 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
       break
     }
 
-    const lazyText = source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
-    lines.push(lazyText)
-    built = lines.length === 1 ? lazyText : built + '\n' + lazyText
-    lazyLines.push(true)
-    lineBases.push(lineBase)
-    lineStarts.push(lineStart)
+    addLine(
+      source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd),
+      true,
+      lineBase,
+      lineStart,
+    )
     trailingBreak = lineBreak < source.length
     lineStart = nextStart
   }
@@ -346,16 +349,20 @@ function collectListItem(
       firstText = task.content
     }
   }
-  lines.push(firstText)
-  built = firstText
-  lazyLines.push(state.lazyStarts?.has(start) === true)
-  lineBases.push(firstBase)
   let trailingBreak = lineBreak < source.length
   let lineStart = nextStart
   let blankPending = 0
   let blankInOpenBlock = false
   let innerDirty = true
   let lazyOpen = false
+  /** 收行：行文本入列并增量拼接 `built`（行间 `'\n'`），同步惰性与列基线记录。 */
+  const addLine = (text: string, lazy: boolean, base: number): void => {
+    lines.push(text)
+    built = lines.length === 1 ? text : built + '\n' + text
+    lazyLines.push(lazy)
+    lineBases.push(base)
+  }
+  addLine(firstText, state.lazyStarts?.has(start) === true, firstBase)
 
   const finish = (
     sibling: ListMarker | null,
@@ -423,10 +430,7 @@ function collectListItem(
         const inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
         blankInOpenBlock = endsWithOpenFence(state, scan, inner)
       }
-      lines.push('')
-      built += '\n'
-      lazyLines.push(false)
-      lineBases.push(baseAt(state, lineStart))
+      addLine('', false, baseAt(state, lineStart))
       trailingBreak = lineBreak < source.length
       if (!blankInOpenBlock) blankPending++
       innerDirty = true
@@ -439,13 +443,13 @@ function collectListItem(
     if (state.lazyStarts?.has(lineStart) === true) {
       if (
         blankPending === 0 &&
-        hasOpenParagraph(state, scan, buildSource(lines, built, lazyLines, lineBases, trailingBreak))
+        hasOpenParagraph(
+          state,
+          scan,
+          buildSource(lines, built, lazyLines, lineBases, trailingBreak),
+        )
       ) {
-        const lazyText = source.slice(lineStart, lineEnd)
-        lines.push(lazyText)
-        built = lines.length === 1 ? lazyText : built + '\n' + lazyText
-        lazyLines.push(true)
-        lineBases.push(baseAt(state, lineStart))
+        addLine(source.slice(lineStart, lineEnd), true, baseAt(state, lineStart))
         trailingBreak = lineBreak < source.length
         lineStart = nextStart
         continue
@@ -465,25 +469,12 @@ function collectListItem(
 
     if (indent >= marker.contentIndent) {
       const contentBase = lineBase + marker.contentIndent
-      const stripped = consumeIndent(
-        source,
-        lineStart,
-        lineEnd,
-        0,
-        marker.contentIndent,
-        lineBase,
+      const stripped = consumeIndent(source, lineStart, lineEnd, 0, marker.contentIndent, lineBase)
+      addLine(
+        extractContent(source, stripped.start, lineEnd, stripped.column, marker.contentIndent),
+        state.lazyStarts?.has(lineStart) === true,
+        contentBase,
       )
-      const text = extractContent(
-        source,
-        stripped.start,
-        lineEnd,
-        stripped.column,
-        marker.contentIndent,
-      )
-      lines.push(text)
-      built = lines.length === 1 ? text : built + '\n' + text
-      lazyLines.push(state.lazyStarts?.has(lineStart) === true)
-      lineBases.push(contentBase)
       trailingBreak = lineBreak < source.length
       blankPending = 0
       innerDirty = true
@@ -509,11 +500,7 @@ function collectListItem(
         innerDirty = false
       }
       if (lazyOpen && !interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
-        const lazyText = source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd)
-        lines.push(lazyText)
-        built = lines.length === 1 ? lazyText : built + '\n' + lazyText
-        lazyLines.push(true)
-        lineBases.push(lineBase)
+        addLine(source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd), true, lineBase)
         trailingBreak = lineBreak < source.length
         lineStart = nextStart
         continue
@@ -572,45 +559,35 @@ function buildSource(
  * 探测只判定开放块形态，不消费定义与节点 id 的具体值；探测扫描之间嵌套复用
  * 同一上下文是安全的（原始 `scanBlocks` 不重置任何状态，定义只增不清）。
  */
-interface ProbeContextCache {
-  decodeEntity: DecodeEntity | null
-  extensions: readonly ParserExtension[]
-  inlineUnclosed: InlineUnclosedPolicy
-  context: ParseContext
-}
-
-let probeContextCache: ProbeContextCache | null = null
+let probeDecodeEntity: DecodeEntity | null = null
+let probeExtensions: readonly ParserExtension[] = []
+let probeInlineUnclosed: InlineUnclosedPolicy = 'literal'
+let probeContext: ParseContext | null = null
 
 function probeContextFor(state: ScanState): ParseContext {
   const decodeEntity = state.context.decodeEntity
   const extensions = state.context.extensions
   const inlineUnclosed = state.context.inlineUnclosed
-  const cached = probeContextCache
   if (
-    cached !== null &&
-    cached.decodeEntity === decodeEntity &&
-    cached.extensions === extensions &&
-    cached.inlineUnclosed === inlineUnclosed
+    probeContext !== null &&
+    probeDecodeEntity === decodeEntity &&
+    probeExtensions === extensions &&
+    probeInlineUnclosed === inlineUnclosed
   ) {
-    return cached.context
+    return probeContext
   }
   const context = createContext(decodeEntity, extensions, inlineUnclosed)
-  probeContextCache = { decodeEntity, extensions, inlineUnclosed, context }
+  probeDecodeEntity = decodeEntity
+  probeExtensions = extensions
+  probeInlineUnclosed = inlineUnclosed
+  probeContext = context
   return context
 }
 
 /** 判断当前内容最右侧的开放块是否为可被空行延续的未闭合围栏。 */
 function endsWithOpenFence(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
-  scan(
-    probeContextFor(state),
-    inner.source,
-    false,
-    nodes,
-    null,
-    inner.lazyStarts,
-    inner.lineBases,
-  )
+  scan(probeContextFor(state), inner.source, false, nodes, null, inner.lazyStarts, inner.lineBases)
   return hasOpenFenceOutsideBlockquote(nodes)
 }
 
@@ -652,15 +629,7 @@ function interruptsLazyContinuation(
 
 function hasOpenParagraph(state: ScanState, scan: ScanBlocks, inner: InnerSource): boolean {
   const nodes: BlockNode[] = []
-  scan(
-    probeContextFor(state),
-    inner.source,
-    false,
-    nodes,
-    null,
-    inner.lazyStarts,
-    inner.lineBases,
-  )
+  scan(probeContextFor(state), inner.source, false, nodes, null, inner.lazyStarts, inner.lineBases)
   return endsWithOpenParagraph(nodes)
 }
 

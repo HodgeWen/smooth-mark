@@ -34,7 +34,8 @@ export function decodeEscapesAndEntities(raw: string, decodeEntity: DecodeEntity
   return value
 }
 
-function isAsciiPunctuation(code: number): boolean {
+/** ASCII 标点（CommonMark 可转义字符类），供各解析模块共用。 */
+export function isAsciiPunctuation(code: number): boolean {
   return (
     (code >= 33 && code <= 47) ||
     (code >= 58 && code <= 64) ||

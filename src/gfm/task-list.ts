@@ -1,6 +1,6 @@
 import type { TaskListExtension } from '../parser'
+import { isSpaceOrTab } from '../parser/line'
 
-const CHAR_TAB = 9
 const CHAR_SPACE = 32
 const CHAR_OPEN_BRACKET = 91
 const CHAR_CLOSE_BRACKET = 93
@@ -28,8 +28,4 @@ export const taskList: TaskListExtension = {
 
     return { checked: status !== CHAR_SPACE, content: text.slice(contentStart) }
   },
-}
-
-function isSpaceOrTab(code: number): boolean {
-  return code === CHAR_SPACE || code === CHAR_TAB
 }

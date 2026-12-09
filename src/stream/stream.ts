@@ -14,7 +14,7 @@ import type {
 } from '../model'
 import { createContext, getBlockBounds, parseBlocks, parseInline } from '../parser'
 import type { BlockParseResult, InlineReuseHint, LinkDefinition, ParserExtension } from '../parser'
-import { consumeIndent, leadingIndent } from '../parser/line'
+import { consumeIndent, isSpaceOrTab, leadingIndent, lineContentEnd } from '../parser/line'
 import type { FenceOpening } from '../parser/marker'
 import { isFenceClosing, matchFenceOpening } from '../parser/marker'
 import { adoptBlockNodes, type ReconcileState } from './reconcile'
@@ -59,24 +59,31 @@ const LD_YES = 6
 const INERT_PUNCT = `!"#%',-./:;=?^`
 /** 非 ASCII 惰性判定：只有字母、组合标记、数字与空白，标点白名单不适用。 */
 const INERT_UNICODE = /^[\p{L}\p{M}\p{N}\s]+$/u
-/** 单个非 ASCII 字符是否惰性；扩展声明的惰性触发字符无法进查找表，按此禁用。 */
-const INERT_UNICODE_CHAR = /[\p{L}\p{M}\p{N}\s]/u
+
+/**
+ * 尾词风险位（对应原 `hasAutolinkRisk` 的各项）：惰性追加可能补出行内构造的
+ * 信号。实体候选与末尾反斜杠与行内扩展无关，始终单独检查。
+ */
+/** 尾词含 `@`：可能补出邮箱裸链接。 */
+const TAIL_AT = 1
+/** 尾词含 `www.`：可能补出裸链接。 */
+const TAIL_WWW = 2
+/** 尾词以 `http` 开头。 */
+const TAIL_HTTP = 4
+/** 尾词含 `://`：惰性追加可能把任意位置的 `scheme://` 补成裸链接。 */
+const TAIL_SCHEME = 8
+/** 尾词是 `www.` 或 `https` 的非空真前缀。 */
+const TAIL_PREFIX = 16
+/** 尾字符是裸链接尾部悬挂标点。 */
+const TAIL_HANGING = 32
 
 /**
  * 最后一个文本节点的尾部状态：惰性追加时增量维护，不读 `value`。
- * 尾词标志对应原 `hasAutolinkRisk`（含 `@` / `www.`、以 `http` 开头、尾词是
- * `www.` 或 `https` 的非空真前缀、尾词尾字符是悬挂标点），另含实体候选与
- * 末尾反斜杠两项（与行内扩展无关，始终检查）。
  */
 interface TextTail {
   node: TextNode
-  hasAt: boolean
-  hasWWW: boolean
-  startsHttp: boolean
-  /** 尾词含 `://`：惰性追加可能把任意位置的 `scheme://` 补成裸链接。 */
-  hasScheme: boolean
-  prefix: boolean
-  hanging: boolean
+  /** `TAIL_*` 风险位集合。 */
+  flags: number
   entity: boolean
   backslash: boolean
   /** 尾词长度与头/尾几个小写字符，供真前缀与 `www.` 跨片判定。 */
@@ -110,7 +117,7 @@ function buildInertTable(extensions: StreamOptions['extensions'], table: boolean
         for (const char of chars) {
           const code = char.charCodeAt(0)
           if (code < 128) table[code] = false
-          else if (INERT_UNICODE_CHAR.test(char)) allowed = false
+          else if (INERT_UNICODE.test(char)) allowed = false
         }
       }
     }
@@ -167,6 +174,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   }
   const hasInlineExtensions =
     options.extensions?.some((extension) => extension.inline !== undefined) ?? false
+  /** 未闭合行内语法按缓冲区末尾补全的策略；开启时行内/惰性追加快路径全部停用。 */
+  const optimisticUnclosed = options.inlineUnclosed === 'optimistic'
   /** 惰性分片字符查找表：ASCII 惰性字符为 true，减去各行内扩展声明的触发字符。 */
   const inertTable: boolean[] = Array.from({ length: 128 }, () => false)
   const inertAppendAllowed = buildInertTable(options.extensions, inertTable)
@@ -313,8 +322,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     // 续解析生效的判定：结果首块复用了旧块的首个子块对象。
     let resumed = false
     if (hint !== null && result.nodes.length > 0) {
-      const freshFirst = firstChildBlock(result.nodes[0]!)
-      resumed = freshFirst !== undefined && freshFirst === firstChildBlock(hint.node)
+      const freshFirst = childBlocks(result.nodes[0]!)[0]
+      resumed = freshFirst !== undefined && freshFirst === childBlocks(hint.node)[0]
     }
     lastInlineReuse = result.inlineReuse
     stats.parsedNodeCount += countProducedNodes(result, hint, resumed)
@@ -333,12 +342,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       }
       prefixDefinitions = definitions.slice()
       prefixDefinitionOwners = definitionOwners
-      frozenCount = nodes.length
-      activeStart = totalLength
-      parts = []
-      partStarts = []
-      activeBounds = null
-      activeBlockHasDefinition = false
+      settleActiveTail()
       return removed
     }
 
@@ -383,13 +387,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
 
     if (final) {
       frozenCount = nodes.length
-      activeStart = totalLength
-      parts = []
-      partStarts = []
       prefixDefinitions = definitions
       prefixDefinitionOwners = definitionOwners
-      activeBounds = null
-      activeBlockHasDefinition = false
+      settleActiveTail()
       return appended
     }
 
@@ -408,6 +408,15 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     refreshActiveInline()
     refreshActiveFence()
     return appended
+  }
+
+  /** 文档结束或活跃内容耗尽后清空活跃尾段：起点移到输入末尾，分段与续解析记录复位。 */
+  function settleActiveTail(): void {
+    activeStart = totalLength
+    parts = []
+    partStarts = []
+    activeBounds = null
+    activeBlockHasDefinition = false
   }
 
   /**
@@ -586,7 +595,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     leading: string,
     inlineBreak: 0 | 1 | 2,
   ): boolean {
-    if (options.inlineUnclosed === 'optimistic') return false
+    if (optimisticUnclosed) return false
     if (nodes.length === 0) return false
     if (linkDefState === LD_YES) return false
 
@@ -630,14 +639,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
           path.push(row, cell)
           return appendInlineText(cell, path, leading, chunk, inlineBreak)
         }
-        case 'blockquote':
-        case 'container':
-        case 'listItem':
-        case 'list':
-          current = current.children[current.children.length - 1]
-          break
         default:
-          return false
+          current = spineChild(current)
       }
     }
     return false
@@ -719,14 +722,12 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         // 当前行尚未判定安全：用原始行文本（顶层代码行的原始文本就是当前行）重新判定。
         const rawLine = cursor === 0 ? lineBefore + segment : segment
         if (breakIndex >= 0) {
-          let lineEnd = rawLine.length
-          if (lineEnd > 0 && rawLine.charCodeAt(lineEnd - 1) === 13) lineEnd--
+          const lineEnd = lineContentEnd(rawLine, rawLine.length, 0)
           if (isFenceClosing(rawLine, 0, lineEnd, marker, size, 0)) return false
           prefix += fenceLineContent(rawLine, lineEnd, indent) + '\n'
           partial = ''
         } else {
-          let lineEnd = rawLine.length
-          if (lineEnd > 0 && rawLine.charCodeAt(lineEnd - 1) === 13) lineEnd--
+          const lineEnd = lineContentEnd(rawLine, rawLine.length, 0)
           if (lineEnd > 0) {
             if (couldBeFenceClosing(rawLine, lineEnd, marker)) return false
             const content = fencePartialContent(rawLine, lineEnd, indent)
@@ -760,14 +761,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     const { node, path } = fence
     // 与 parseFencedCode 一致：当前行未完成时末行带占位换行（内容为空则是空行占位）。
     node.value = atLineStart ? prefix : prefix + partial + '\n'
-    node.version++
-    stats.reparsedNodeCount++
-    changes.push(node)
-    for (const ancestor of path) {
-      ancestor.version++
-      stats.reparsedNodeCount++
-      changes.push(ancestor)
-    }
+    bump(node)
+    touchPath(path)
   }
 
   /**
@@ -800,16 +795,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         if (chunk.includes('>') || lineStart || !lineHadText || !rawSync) return false
         return writeBlockValue(current, path, current.value + chunk)
       }
-      switch (current.type) {
-        case 'blockquote':
-        case 'container':
-        case 'listItem':
-        case 'list':
-          current = current.children[current.children.length - 1]
-          break
-        default:
-          return false
-      }
+      current = spineChild(current)
     }
     return false
   }
@@ -832,18 +818,13 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         activeFence = buildActiveFence(current, path)
         return
       }
-      switch (current.type) {
-        case 'blockquote':
-        case 'container':
-        case 'listItem':
-        case 'list':
-          path.push(current)
-          current = current.children[current.children.length - 1]
-          break
-        default:
-          activeFence = null
-          return
+      const child = spineChild(current)
+      if (child === undefined) {
+        activeFence = null
+        return
       }
+      path.push(current)
+      current = child
     }
     activeFence = null
   }
@@ -873,8 +854,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       return { node, path, prefix, partial, pendingCR: false, safe: false, precise }
     }
     // 未完成行的行尾 `\r` 与 `parseBlocks` 的 lineContentEnd 一致地暂缓。
-    let lineEnd = line.length
-    if (lineEnd > 0 && line.charCodeAt(lineEnd - 1) === 13) lineEnd--
+    const lineEnd = lineContentEnd(line, line.length, 0)
     if (isFenceClosing(line, 0, lineEnd, precise.marker, precise.size, 0)) {
       // 当前行是暂定闭合行（尚未换行闭合）：它不在 value 中，等后续分片重新判定。
       return { node, path, prefix: node.value, partial: '', pendingCR: false, safe: false, precise }
@@ -896,8 +876,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (pathLength > 0 || nodes.length - frozenCount !== 1) return null
     // 调用方已确认首行换行结束，这里只读首行，不拼出整段。
     const line = firstActiveLine()
-    let end = line.length
-    if (end > 0 && line.charCodeAt(end - 1) === 13) end--
+    const end = lineContentEnd(line, line.length, 0)
     return matchFenceOpening(line, 0, end, leadingIndent(line, 0, end, 0))
   }
 
@@ -942,17 +921,10 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         }
         return
       }
-      switch (current.type) {
-        case 'blockquote':
-        case 'container':
-        case 'listItem':
-        case 'list':
-          path.push(current)
-          current = current.children[current.children.length - 1]
-          break
-        default:
-          return
-      }
+      const child = spineChild(current)
+      if (child === undefined) return
+      path.push(current)
+      current = child
     }
   }
 
@@ -990,7 +962,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
    */
   function tryAppendInline(chunk: string, lineStart: boolean): boolean {
     textTail = null
-    if (options.inlineUnclosed === 'optimistic' || activeInline === null) return false
+    if (optimisticUnclosed || activeInline === null) return false
     const { node, path, source, hint } = activeInline
     if (node.closed) return false
     if (!source.startsWith(hint.source)) return false
@@ -1029,11 +1001,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (lastInlineReuse[lastInlineReuse.length - 1] === hint) {
       lastInlineReuse = lastInlineReuse.slice(0, -1).concat(captured)
     }
-    for (const ancestor of path) {
-      ancestor.version++
-      stats.reparsedNodeCount++
-      changes.push(ancestor)
-    }
+    touchPath(path)
     activeInline = { node: adopted, path, source: nextSource, hint: captured }
     // 当前行仍是规范化末行的后缀（行首续行来自 isSafeParagraphLineStart 的字母判定），
     // 行中续接记录随叶子对象替换而更新。
@@ -1110,9 +1078,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         hint.nodes[hint.nodes.length - 1] = { ...last }
       }
       last.value += visible
-      last.version++
-      stats.reparsedNodeCount++
-      changes.push(last)
+      bump(last)
       updateTextTail(textTail, visible)
     } else {
       if (last !== undefined && (!last.closed || (last.type === 'autolink' && !separated))) {
@@ -1127,8 +1093,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       }
       children.push(text)
       stats.createdNodeCount++
-      stats.reparsedNodeCount++
-      changes.push(text)
+      bump(text)
       textTail = computeTextTail(text)
     }
     touchPath(path)
@@ -1146,12 +1111,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (tail.entity || tail.backslash) return true
     return (
       hasInlineExtensions &&
-      (tail.hasAt ||
-        tail.hasWWW ||
-        tail.startsHttp ||
-        tail.hasScheme ||
-        tail.prefix ||
-        tail.hanging)
+      (tail.flags & (TAIL_AT | TAIL_WWW | TAIL_HTTP | TAIL_SCHEME | TAIL_PREFIX | TAIL_HANGING)) !==
+        0
     )
   }
 
@@ -1164,37 +1125,16 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     const backslash = value.charCodeAt(value.length - 1) === 92
     const tail: TextTail = {
       node,
-      hasAt: false,
-      hasWWW: false,
-      startsHttp: false,
-      hasScheme: false,
-      prefix: false,
-      hanging: false,
+      flags: 0,
       entity,
       backslash,
       wordLen: 0,
       wordHead: '',
       wordTail: '',
     }
-    let start = value.length
-    while (start > 0) {
-      const code = value.charCodeAt(start - 1)
-      if (code === 32 || code === 9 || code === 10 || code === 13) break
-      start--
-    }
+    const start = lastWordStart(value)
     if (start === value.length) return tail
-    const lower = value.slice(start).toLowerCase()
-    tail.hasAt = lower.includes('@')
-    tail.hasWWW = lower.includes('www.')
-    tail.hasScheme = lower.includes('://')
-    tail.startsHttp = lower.startsWith('http')
-    tail.prefix =
-      (lower.length < 4 && 'www.'.startsWith(lower)) ||
-      (lower.length < 5 && 'https'.startsWith(lower))
-    tail.hanging = isAutolinkHangingPunct(value.charCodeAt(value.length - 1))
-    tail.wordLen = lower.length
-    tail.wordHead = lower.slice(0, 5)
-    tail.wordTail = lower.slice(-3)
+    applyWordTail(tail, value.slice(start).toLowerCase(), value.charCodeAt(value.length - 1))
     return tail
   }
 
@@ -1208,39 +1148,67 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     while (index > 0 && isEntityChar(visible.charCodeAt(index - 1))) index--
     tail.entity = index > 0 ? visible.charCodeAt(index - 1) === 38 : tail.entity
     tail.backslash = visible.charCodeAt(visible.length - 1) === 92
-    let start = visible.length
-    while (start > 0) {
-      const code = visible.charCodeAt(start - 1)
-      if (code === 32 || code === 9 || code === 10 || code === 13) break
-      start--
-    }
+    const start = lastWordStart(visible)
     if (start > 0) {
-      const lower = visible.slice(start).toLowerCase()
-      tail.hasAt = lower.includes('@')
-      tail.hasWWW = lower.includes('www.')
-      tail.hasScheme = lower.includes('://')
-      tail.startsHttp = lower.startsWith('http')
-      tail.prefix =
-        (lower.length < 4 && 'www.'.startsWith(lower)) ||
-        (lower.length < 5 && 'https'.startsWith(lower))
-      tail.hanging = isAutolinkHangingPunct(visible.charCodeAt(visible.length - 1))
-      tail.wordLen = lower.length
-      tail.wordHead = lower.slice(0, 5)
-      tail.wordTail = lower.slice(-3)
+      applyWordTail(
+        tail,
+        visible.slice(start).toLowerCase(),
+        visible.charCodeAt(visible.length - 1),
+      )
       return
     }
     const lower = visible.toLowerCase()
-    if (lower.includes('@')) tail.hasAt = true
-    if ((tail.wordTail + lower).includes('www.')) tail.hasWWW = true
-    if ((tail.wordTail + lower).includes('://')) tail.hasScheme = true
-    if (tail.wordLen === 0) tail.startsHttp = lower.startsWith('http')
+    let flags = tail.flags
+    if (lower.includes('@')) flags |= TAIL_AT
+    if ((tail.wordTail + lower).includes('www.')) flags |= TAIL_WWW
+    if ((tail.wordTail + lower).includes('://')) flags |= TAIL_SCHEME
+    if (tail.wordLen === 0) {
+      if (lower.startsWith('http')) flags |= TAIL_HTTP
+      else flags &= ~TAIL_HTTP
+    }
     if (tail.wordLen < 5) tail.wordHead = (tail.wordHead + lower).slice(0, 5)
     tail.wordLen += lower.length
-    tail.prefix =
+    // 真前缀与悬挂标点随追加后的尾词重算，可置可清。
+    const prefix =
       (tail.wordLen < 4 && 'www.'.startsWith(tail.wordHead.slice(0, tail.wordLen))) ||
       (tail.wordLen < 5 && 'https'.startsWith(tail.wordHead.slice(0, tail.wordLen)))
-    tail.hanging = isAutolinkHangingPunct(visible.charCodeAt(visible.length - 1))
+    flags = prefix ? flags | TAIL_PREFIX : flags & ~TAIL_PREFIX
+    flags = isAutolinkHangingPunct(visible.charCodeAt(visible.length - 1))
+      ? flags | TAIL_HANGING
+      : flags & ~TAIL_HANGING
+    tail.flags = flags
     tail.wordTail = (tail.wordTail + lower).slice(-3)
+  }
+
+  /** 文本中最后一个空白之后的位置（尾词起点）；全文本都是尾词时为 0。 */
+  function lastWordStart(value: string): number {
+    let start = value.length
+    while (start > 0) {
+      const code = value.charCodeAt(start - 1)
+      if (code === 32 || code === 9 || code === 10 || code === 13) break
+      start--
+    }
+    return start
+  }
+
+  /** 尾词整体重算：由小写尾词与末字符刷新全部风险位与尾词字段。 */
+  function applyWordTail(tail: TextTail, lower: string, lastCode: number): void {
+    let flags = 0
+    if (lower.includes('@')) flags |= TAIL_AT
+    if (lower.includes('www.')) flags |= TAIL_WWW
+    if (lower.includes('://')) flags |= TAIL_SCHEME
+    if (lower.startsWith('http')) flags |= TAIL_HTTP
+    if (
+      (lower.length < 4 && 'www.'.startsWith(lower)) ||
+      (lower.length < 5 && 'https'.startsWith(lower))
+    ) {
+      flags |= TAIL_PREFIX
+    }
+    if (isAutolinkHangingPunct(lastCode)) flags |= TAIL_HANGING
+    tail.flags = flags
+    tail.wordLen = lower.length
+    tail.wordHead = lower.slice(0, 5)
+    tail.wordTail = lower.slice(-3)
   }
 
   function writeBlockValue(
@@ -1249,24 +1217,22 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     value: string,
   ): boolean {
     leaf.value = value
-    leaf.version++
-    stats.reparsedNodeCount++
-    changes.push(leaf)
+    bump(leaf)
     for (const node of path) {
-      if (node === leaf) continue
-      node.version++
-      stats.reparsedNodeCount++
-      changes.push(node)
+      if (node !== leaf) bump(node)
     }
     return true
   }
 
+  /** 节点在本次 write 中被重算：递增版本并记入变更。 */
+  function bump(node: MarkdownNode): void {
+    node.version++
+    stats.reparsedNodeCount++
+    changes.push(node)
+  }
+
   function touchPath(path: readonly MarkdownNode[]): void {
-    for (const node of path) {
-      node.version++
-      stats.reparsedNodeCount++
-      changes.push(node)
-    }
+    for (const node of path) bump(node)
   }
 
   /** 先更新行状态再分派；行状态让各快路径不再读取不断增长的活跃尾段。 */
@@ -1405,7 +1371,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     // 行首（前行只有空白）时续行剥掉行首空白，换行状态取自上一行的换行类别。
     const atLineHead = wasAtLineStart || wasLineBlank
     if (
-      options.inlineUnclosed !== 'optimistic' &&
+      !optimisticUnclosed &&
       !chunkBreak &&
       isInertChunk(chunk) &&
       // 行首续行时惰性标点也可能开启块结构（`- ` 列表、`>` 引用、`#` 标题等），
@@ -1631,17 +1597,15 @@ function couldBeFenceClosing(line: string, end: number, marker: number): boolean
 
 /** 与 `parseFencedCode` 一致的完整内容行取值：剥 `indent` 列行首空白。 */
 function fenceLineContent(line: string, end: number, indent: number): string {
-  if (indent === 0) return line.slice(0, end)
-  const consumed = consumeIndent(line, 0, end, 0, indent, 0)
-  const residual = consumed.column - indent
-  return (residual > 0 ? ' '.repeat(residual) : '') + line.slice(consumed.start, end)
+  return fencePartialContent(line, end, indent) ?? ''
 }
 
 /**
  * 未完成内容行的已确定取值；缩进边界尚未确定时返回 null（交给完整解析）。
  *
  * 遇到非空白字符即停（此时已有空白全部剥离）；整行只有空白且列数不足
- * `indent` 时无法区分缩进与内容。
+ * `indent` 时无法区分缩进与内容。完整行取值（`fenceLineContent`）在无法
+ * 区分时按空内容处理，与解析器的整行消费一致。
  */
 function fencePartialContent(line: string, end: number, indent: number): string | null {
   if (indent === 0) return line.slice(0, end)
@@ -1658,10 +1622,6 @@ function lineIsSafe(value: string): boolean {
     if (code !== 32 && code !== 9 && code !== 96 && code !== 126) return true
   }
   return false
-}
-
-function isSpaceOrTab(code: number): boolean {
-  return code === 32 || code === 9
 }
 
 /**
@@ -1685,8 +1645,22 @@ function childBlocks(node: BlockNode): readonly BlockNode[] {
   return (node as { children?: readonly BlockNode[] }).children ?? []
 }
 
-function firstChildBlock(node: BlockNode): BlockNode | undefined {
-  return childBlocks(node)[0]
+/**
+ * 沿活跃右脊柱下行一层：容器类块返回最后一个子块，其余返回 undefined。
+ * 各快路径按「只有容器类可继续下行」分派，用它统一收尾。
+ */
+function spineChild(node: MarkdownNode): BlockNode | undefined {
+  switch (node.type) {
+    case 'blockquote':
+    case 'container':
+    case 'listItem':
+    case 'list': {
+      const children = (node as { children: readonly BlockNode[] }).children
+      return children[children.length - 1]
+    }
+    default:
+      return undefined
+  }
 }
 
 /** 递归统计一棵节点树的节点总数。 */

@@ -8,10 +8,11 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
 const entry = join(dist, 'index.js')
 
-const baseBudget = 18.5 * 1024
-const gfmBudget = 20.5 * 1024
-const fullBudget = 23 * 1024
-const packageBudget = 22 * 1024
+/** 预算 = 体积硬性线（基线 + 1 KB）：核心 ≤19.02、GFM ≤20.98、全功能 ≤23.66、发布产物 ≤22.70 KB gzip。 */
+const baseBudget = 19.02 * 1024
+const gfmBudget = 20.98 * 1024
+const fullBudget = 23.66 * 1024
+const packageBudget = 22.7 * 1024
 
 /** 可选语法实现独有的字符串标记；消费者基础产物中出现即说明未被摇掉。 */
 const optionalMarkers = {

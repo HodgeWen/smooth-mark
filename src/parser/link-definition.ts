@@ -1,5 +1,5 @@
 import type { DecodeEntity } from '../model'
-import { decodeEscapesAndEntities } from './escape'
+import { decodeEscapesAndEntities, isAsciiPunctuation } from './escape'
 import {
   findLineBreak,
   isBlankLine,
@@ -312,13 +312,4 @@ export function normalizeLabel(value: string): string {
  */
 function caseFold(value: string): string {
   return value.toLowerCase().toUpperCase().toLowerCase()
-}
-
-function isAsciiPunctuation(code: number): boolean {
-  return (
-    (code >= 33 && code <= 47) ||
-    (code >= 58 && code <= 64) ||
-    (code >= 91 && code <= 96) ||
-    (code >= 123 && code <= 126)
-  )
 }

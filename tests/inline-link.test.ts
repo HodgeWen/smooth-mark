@@ -344,6 +344,36 @@ describe('自动链接', () => {
     }
   })
 
+  it('邮箱本地部分边界字符：`=` `?` 合法，`"` `(` `,` 非法', () => {
+    expect(inline('<foo=bar@example.com>')).toMatchObject([
+      {
+        type: 'autolink',
+        destination: 'mailto:foo=bar@example.com',
+        value: 'foo=bar@example.com',
+      },
+    ])
+    expect(inline('<a=b@example.com>')).toMatchObject([
+      { type: 'autolink', destination: 'mailto:a=b@example.com' },
+    ])
+    expect(inline('<foo?bar@example.com>')).toMatchObject([
+      {
+        type: 'autolink',
+        destination: 'mailto:foo?bar@example.com',
+        value: 'foo?bar@example.com',
+      },
+    ])
+    for (const source of [
+      '<foo"bar@example.com>',
+      '<foo(bar@example.com>',
+      '<foo,bar@example.com>',
+    ]) {
+      expect(inline(source)).toMatchObject([{ type: 'text', value: source }])
+    }
+    expect(inline('<foo=bar@example.com')).toMatchObject([
+      { type: 'text', value: '<foo=bar@example.com' },
+    ])
+  })
+
   it('自动链接可出现在强调与链接文本中', () => {
     expect(inline('*<http://a>*')).toMatchObject([
       {

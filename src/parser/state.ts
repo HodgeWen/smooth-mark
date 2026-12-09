@@ -1,9 +1,25 @@
 import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
 import type { BlockResume } from './block-bounds'
 import type { InlineExtension, ParserExtension } from './extension'
-import { createInlineSpecials } from './special'
 import type { LinkDefinition } from './link-definition'
 import type { InlineReuseHint } from './reuse'
+
+/**
+ * 行内扫描字符合并表的位标记：一个停点的各类判定共用一张查找表。
+ * 位值也承担优先级语义：低位判定先于高位判定。
+ */
+/** 停点：核心语法字符 ∪ 扩展触发字符 ∪ 扩展候选字符。 */
+export const CODE_SPECIAL = 1
+/** 候选确认字符：命中时由 `inlineCandidates` 逐个确认。 */
+export const CODE_CANDIDATE = 2
+/** 核心特殊停点处需跨停点确认候选的字符。 */
+export const CODE_AHEAD = 4
+/** 扩展自身语法的触发字符：候选确认失败后仍需停下的判定。 */
+export const CODE_TRIGGER = 8
+/** 扩展 `match` 可能命中的起始字符：命中为 0 的停点直接跳过匹配。 */
+export const CODE_MATCHABLE = 16
+/** 流式解析中失败匹配后仍可能开启构造的字符；仅流式上下文登记。 */
+export const CODE_REUSE_OPENER = 32
 
 /** 跨递归层级共享的解析状态。 */
 export interface ParseContext {
@@ -23,26 +39,16 @@ export interface ParseContext {
   extensions: readonly ParserExtension[]
   /** 已启用扩展中的行内匹配器，避免每次行内扫描重复筛选。 */
   inlineExtensions: readonly InlineExtension[]
-  /** 核心语法与扩展触发字符合并后的行内扫描查找表。 */
-  inlineSpecials: Uint8Array
-  /** 扩展自身语法的触发字符表；扫描确认候选失败时判断是否仍需停下尝试。 */
-  inlineTriggers: Uint8Array
-  /** 扩展候选触发字符表；命中时由 `inlineCandidates` 确认。 */
-  inlineCandidateSpecials: Uint8Array
+  /** 核心语法与各扩展声明的触发/候选/匹配字符按位合并的行内扫描查找表。 */
+  inlineCodes: Uint8Array
   /** 声明了 `checkCandidate` 的行内扩展，按注册顺序排列；空表时无候选确认。 */
   inlineCandidates: readonly InlineExtension[]
-  /** 需要在核心特殊停点处跨停点确认候选的字符表。 */
-  inlineAheadSpecials: Uint8Array
   /** 声明了 `checkAhead` 的行内扩展，按注册顺序排列。 */
   inlineAheadExtensions: readonly InlineExtension[]
-  /** 各扩展 `match` 可能命中的起始字符合并表；命中为 0 的停点直接跳过匹配。 */
-  inlineMatchable: Uint8Array
   /** 是否存在无法用触发字符/候选位置快速跳过的行内扩展。 */
   inlineUnrestricted: boolean
   /** 行内未闭合语法策略；块闭合后仍按同一策略解释未闭合语法。 */
   inlineUnclosed: InlineUnclosedPolicy
-  /** 流式解析中，失败匹配后仍可能开启构造的字符查找表；非流式为 null。 */
-  inlineReuseOpeners: Uint8Array | null
   /** 存在无法按字符预判的候选扩展，任何扩展匹配失败都视为可能开启构造。 */
   inlineReuseUnrestricted: boolean
   /** 上一次流式解析各叶子节点的行内复用提示，按叶子顺序排列。 */
@@ -117,8 +123,34 @@ export function stashScannedLine(
   state.scannedLine = { start, lineBreak, lineEnd, nextStart }
 }
 
-/** 有扩展未声明 `matchTriggers` 时的保守查找表：任意停点都尝试匹配。 */
-const ALL_MATCHABLE = new Uint8Array(128).fill(1)
+/** 行内扫描必须逐字符处理的核心语法字符。 */
+const INLINE_SPECIAL_CODES = [
+  10, // LF
+  33, // !
+  38, // &
+  42, // *
+  60, // <
+  91, // [
+  92, // backslash
+  95, // _
+  96, // backtick
+]
+
+/** 把字符集的位标记并入 ASCII 查找表；非 ASCII 字符无法入表时交给回调置全局标记。 */
+function fillCharTable(
+  chars: string,
+  table: Uint8Array,
+  bits: number,
+  onNonAscii: () => void,
+): void {
+  for (let index = 0; index < chars.length; index++) {
+    const code = chars.charCodeAt(index)
+    if (code < 128) table[code] |= bits
+    else onNonAscii()
+  }
+}
+
+const ignoreNonAscii = (): void => {}
 
 /** 复用流式解析上下文：只重置每次解析都会变化的状态，保留扩展查找表。 */
 export function resetContext(
@@ -147,12 +179,9 @@ export function createContext(
   const inlineExtensions: InlineExtension[] = []
   const inlineCandidates: InlineExtension[] = []
   const inlineAheadExtensions: InlineExtension[] = []
-  const inlineTriggers = new Uint8Array(128)
-  const candidateSpecials = new Uint8Array(128)
-  const aheadSpecials = new Uint8Array(128)
-  const inlineMatchable = new Uint8Array(128)
+  const inlineCodes = new Uint8Array(128)
+  for (const code of INLINE_SPECIAL_CODES) inlineCodes[code] |= CODE_SPECIAL
   let matchableUnrestricted = false
-  const reuseOpeners = trackStreamState ? new Uint8Array(128) : null
   let inlineUnrestricted = false
   let reuseUnrestricted = false
   for (const extension of extensions) {
@@ -162,59 +191,50 @@ export function createContext(
     const triggers = inline.triggers
     const hasTriggers = triggers !== undefined && triggers.length > 0
     const candidates = inline.candidateTriggers
-    const hasCandidates = candidates !== undefined && candidates.length > 0 && inline.checkCandidate !== undefined
+    const hasCandidates =
+      candidates !== undefined && candidates.length > 0 && inline.checkCandidate !== undefined
     const ahead = inline.aheadTriggers
     const hasAhead = ahead !== undefined && ahead.length > 0 && inline.checkAhead !== undefined
     if (hasTriggers) {
-      for (let index = 0; index < triggers!.length; index++) {
-        const code = triggers!.charCodeAt(index)
-        if (code < 128) inlineTriggers[code] = 1
-        else inlineUnrestricted = true
-      }
+      fillCharTable(triggers!, inlineCodes, CODE_SPECIAL | CODE_TRIGGER, () => {
+        inlineUnrestricted = true
+      })
     }
     if (hasCandidates) {
       inlineCandidates.push(inline)
-      for (let index = 0; index < candidates!.length; index++) {
-        const code = candidates!.charCodeAt(index)
-        if (code < 128) candidateSpecials[code] = 1
-        else inlineUnrestricted = true
-      }
+      fillCharTable(candidates!, inlineCodes, CODE_SPECIAL | CODE_CANDIDATE, () => {
+        inlineUnrestricted = true
+      })
     }
     if (hasAhead) {
       inlineAheadExtensions.push(inline)
-      for (let index = 0; index < ahead!.length; index++) {
-        const code = ahead!.charCodeAt(index)
-        if (code < 128) aheadSpecials[code] = 1
-      }
+      fillCharTable(ahead!, inlineCodes, CODE_AHEAD, ignoreNonAscii)
     }
     const matchTriggers = inline.matchTriggers
     if (matchTriggers === undefined) {
       matchableUnrestricted = true
     } else {
-      for (let index = 0; index < matchTriggers.length; index++) {
-        const code = matchTriggers.charCodeAt(index)
-        if (code < 128) inlineMatchable[code] = 1
-        else matchableUnrestricted = true
-      }
+      fillCharTable(matchTriggers, inlineCodes, CODE_MATCHABLE, () => {
+        matchableUnrestricted = true
+      })
     }
     if (!hasTriggers && !hasCandidates) inlineUnrestricted = true
-    if (reuseOpeners === null) continue
+    if (!trackStreamState) continue
     const openers = inline.reuseOpeners
     if (openers !== undefined) {
-      for (let index = 0; index < openers.length; index++) {
-        const code = openers.charCodeAt(index)
-        if (code < 128) reuseOpeners[code] = 1
-      }
+      fillCharTable(openers, inlineCodes, CODE_REUSE_OPENER, ignoreNonAscii)
       continue
     }
     if (triggers === undefined) {
       reuseUnrestricted = true
       continue
     }
-    for (let index = 0; index < triggers.length; index++) {
-      const code = triggers.charCodeAt(index)
-      if (code < 128) reuseOpeners[code] = 1
-    }
+    fillCharTable(triggers, inlineCodes, CODE_REUSE_OPENER, ignoreNonAscii)
+  }
+  if (matchableUnrestricted) {
+    // 未声明 matchTriggers 或其含非 ASCII 字符时保守地给全部 ASCII 字符补命中位：
+    // 任意停点都尝试匹配（与旧实现的全表语义一致）。
+    for (let code = 0; code < 128; code++) inlineCodes[code] |= CODE_MATCHABLE
   }
   return {
     nextId: 0,
@@ -226,16 +246,11 @@ export function createContext(
     decodeEntity,
     extensions,
     inlineExtensions,
-    inlineSpecials: createInlineSpecials(inlineTriggers, candidateSpecials),
-    inlineTriggers,
-    inlineCandidateSpecials: candidateSpecials,
+    inlineCodes: inlineCodes,
     inlineCandidates,
-    inlineAheadSpecials: aheadSpecials,
     inlineAheadExtensions,
-    inlineMatchable: matchableUnrestricted ? ALL_MATCHABLE : inlineMatchable,
     inlineUnrestricted,
     inlineUnclosed,
-    inlineReuseOpeners: reuseOpeners,
     inlineReuseUnrestricted: reuseUnrestricted,
     inlineReuse,
     inlineReuseIndex: 0,

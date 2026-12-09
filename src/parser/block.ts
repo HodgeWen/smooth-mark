@@ -13,13 +13,7 @@ import {
   pushThematicBreak,
   registerDefinition,
 } from './leaf'
-import {
-  findLineBreak,
-  isBlankLine,
-  lineContentEnd,
-  measureIndent,
-  nextLineStart,
-} from './line'
+import { findLineBreak, isBlankLine, lineContentEnd, measureIndent, nextLineStart } from './line'
 import {
   isThematicBreak,
   matchAtxHeading,
@@ -133,35 +127,30 @@ export function parseBlocks(source: string, options: BlockParseOptions = {}): Bl
  * 解析是同步的，复用要求上下文当前空闲：重入（如 `decodeEntity` 钩子内再调用
  * 解析）或选项变化时新建独立上下文，绝不共享正在使用中的对象。
  */
-interface DefaultContextCache {
-  decodeEntity: DecodeEntity | null
-  extensions: readonly ParserExtension[]
-  inlineUnclosed: InlineUnclosedPolicy
-  streamState: boolean
-  context: ParseContext
-}
-
-let defaultContextCache: DefaultContextCache | null = null
-let defaultContextBusy = false
-
 /** `extensions` 缺省时的归一化空表：避免每次调用产生新数组令缓存恒不命中。 */
 const NO_EXTENSIONS: readonly ParserExtension[] = []
+
+let cachedDecodeEntity: DecodeEntity | null = null
+let cachedExtensions: readonly ParserExtension[] = NO_EXTENSIONS
+let cachedInlineUnclosed: InlineUnclosedPolicy = 'literal'
+let cachedStreamState = false
+let cachedContext: ParseContext | null = null
+let defaultContextBusy = false
 
 function takeDefaultContext(options: BlockParseOptions, streamState: boolean): ParseContext | null {
   if (defaultContextBusy) return null
   const decodeEntity = options.decodeEntity ?? null
   const extensions = options.extensions ?? NO_EXTENSIONS
   const inlineUnclosed = options.inlineUnclosed ?? 'literal'
-  const cached = defaultContextCache
   if (
-    cached !== null &&
-    cached.decodeEntity === decodeEntity &&
-    cached.extensions === extensions &&
-    cached.inlineUnclosed === inlineUnclosed &&
-    cached.streamState === streamState
+    cachedContext !== null &&
+    cachedDecodeEntity === decodeEntity &&
+    cachedExtensions === extensions &&
+    cachedInlineUnclosed === inlineUnclosed &&
+    cachedStreamState === streamState
   ) {
     defaultContextBusy = true
-    return cached.context
+    return cachedContext
   }
   const context = createContext(
     decodeEntity,
@@ -170,7 +159,11 @@ function takeDefaultContext(options: BlockParseOptions, streamState: boolean): P
     streamState,
     streamState ? (options.inlineReuse ?? null) : null,
   )
-  defaultContextCache = { decodeEntity, extensions, inlineUnclosed, streamState, context }
+  cachedDecodeEntity = decodeEntity
+  cachedExtensions = extensions
+  cachedInlineUnclosed = inlineUnclosed
+  cachedStreamState = streamState
+  cachedContext = context
   defaultContextBusy = true
   return context
 }
@@ -282,13 +275,7 @@ function scanLevel(state: ScanState): void {
         continue
       }
       if (first !== 95) {
-        const listMarker = matchListMarker(
-          source,
-          contentStart,
-          lineEnd,
-          indent,
-          lineBase,
-        )
+        const listMarker = matchListMarker(source, contentStart, lineEnd, indent, lineBase)
         if (listMarker) {
           beginBlock(state, start)
           start = parseList(state, start, listMarker, scanBlocks)
@@ -297,13 +284,7 @@ function scanLevel(state: ScanState): void {
         }
       }
     } else if (first === 43) {
-      const listMarker = matchListMarker(
-        source,
-        contentStart,
-        lineEnd,
-        indent,
-        lineBase,
-      )
+      const listMarker = matchListMarker(source, contentStart, lineEnd, indent, lineBase)
       if (listMarker) {
         beginBlock(state, start)
         start = parseList(state, start, listMarker, scanBlocks)
@@ -317,13 +298,7 @@ function scanLevel(state: ScanState): void {
         continue
       }
     } else if (first >= 48 && first <= 57) {
-      const listMarker = matchListMarker(
-        source,
-        contentStart,
-        lineEnd,
-        indent,
-        lineBase,
-      )
+      const listMarker = matchListMarker(source, contentStart, lineEnd, indent, lineBase)
       if (listMarker) {
         beginBlock(state, start)
         start = parseList(state, start, listMarker, scanBlocks)

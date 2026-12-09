@@ -5,6 +5,7 @@ import { parseInline } from '../parser/inline'
 import {
   findLineBreak,
   isBlankLine,
+  isSpaceOrTab,
   leadingIndent,
   lineContentEnd,
   nextLineStart,
@@ -21,8 +22,6 @@ import {
 import { baseAt } from '../parser/state'
 import type { ScanState } from '../parser/state'
 
-const CHAR_TAB = 9
-const CHAR_SPACE = 32
 const CHAR_COLON = 58
 const CHAR_BACKSLASH = 92
 const CHAR_PIPE = 124
@@ -296,8 +295,4 @@ function startsBlock(state: ScanState, lineStart: number, lineEnd: number): bool
   if (isThematicBreak(source, contentStart, lineEnd)) return true
   if (matchBlockquoteMarker(source, contentStart, lineEnd, indent, base) !== null) return true
   return matchListMarker(source, contentStart, lineEnd, indent, base) !== null
-}
-
-function isSpaceOrTab(code: number): boolean {
-  return code === CHAR_SPACE || code === CHAR_TAB
 }

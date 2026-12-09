@@ -69,13 +69,8 @@ export function checkAutolinkCandidate(
     }
   }
   if (code === CHAR_AT) {
-    let localStart = position
-    while (localStart > index && isEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
-    // 回退在窗口起点被截断：真实本地部分起点在窗口之前，交由更早的窗口处理。
-    if (localStart === index && index > 0 && isEmailLocalChar(source.charCodeAt(index - 1))) {
-      return -1
-    }
-    if (localStart >= index && localStart < position && !isWordBefore(source, localStart)) {
+    const localStart = emailLocalStart(source, position, index)
+    if (localStart >= 0 && localStart < position && !isWordBefore(source, localStart)) {
       return localStart
     }
   }
@@ -89,22 +84,13 @@ export function checkAutolinkCandidate(
  * 的字符：本地部分含 `_` 时 `@` 落在停点之后、候选起点落在停点之前或就在停点上。
  * 从停点向后走完本地连续段看到 `@` 即确认，再回退到窗口内本地段起点。
  */
-export function checkEmailCandidateAhead(
-  source: string,
-  position: number,
-  index: number,
-): number {
+export function checkEmailCandidateAhead(source: string, position: number, index: number): number {
   if (source.charCodeAt(position) !== CHAR_UNDERSCORE) return -1
   let at = position
   while (at < source.length && isEmailLocalChar(source.charCodeAt(at))) at++
   if (source.charCodeAt(at) !== CHAR_AT) return -1
-  let localStart = position
-  while (localStart > index && isEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
-  // 回退在窗口起点被截断：真实本地部分起点在窗口之前，交由更早的窗口处理。
-  if (localStart === index && index > 0 && isEmailLocalChar(source.charCodeAt(index - 1))) {
-    return -1
-  }
-  if (!isWordBefore(source, localStart)) return localStart
+  const localStart = emailLocalStart(source, position, index)
+  if (localStart >= 0 && !isWordBefore(source, localStart)) return localStart
   return -1
 }
 
@@ -288,6 +274,21 @@ function countChar(source: string, start: number, end: number, char: number): nu
     if (source.charCodeAt(index) === char) count++
   }
   return count
+}
+
+/**
+ * 从 `@` 前沿回退邮箱本地部分在窗口内的起点。
+ *
+ * 回退在窗口起点被截断（真实起点越出窗口 `index` 之前）时返回 -1，
+ * 交由更早的窗口处理。
+ */
+function emailLocalStart(source: string, at: number, index: number): number {
+  let localStart = at
+  while (localStart > index && isEmailLocalChar(source.charCodeAt(localStart - 1))) localStart--
+  if (localStart === index && index > 0 && isEmailLocalChar(source.charCodeAt(index - 1))) {
+    return -1
+  }
+  return localStart
 }
 
 function startsWithIgnoreCase(source: string, start: number, value: string): boolean {

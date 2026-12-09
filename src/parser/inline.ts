@@ -10,16 +10,25 @@ import type {
   TextNode,
 } from '../model'
 import { matchEntity } from './entity'
-import { decodeEscapesAndEntities } from './escape'
+import { decodeEscapesAndEntities, isAsciiPunctuation } from './escape'
 import { matchInlineExtension } from './extension'
 import {
   findLinkLabelEnd,
+  isLinkWhitespace,
   matchAutolink,
   matchInlineLink,
   matchReferenceLabel,
 } from './link-inline'
 import { normalizeLabel } from './link-definition'
 import type { ParseContext } from './state'
+import {
+  CODE_AHEAD,
+  CODE_CANDIDATE,
+  CODE_MATCHABLE,
+  CODE_REUSE_OPENER,
+  CODE_SPECIAL,
+  CODE_TRIGGER,
+} from './state'
 import { cloneInlineNodes, type InlineReuseCheckpoint, type InlineReuseHint } from './reuse'
 
 export interface InlineParseOptions {
@@ -181,7 +190,8 @@ export function parseInline(
 
     const code = source.charCodeAt(index)
     if (inlineExtensions.length > 0) {
-      if (context.inlineMatchable[code] === 1) {
+      const bits = code < 128 ? context.inlineCodes[code] : 0
+      if ((bits & CODE_MATCHABLE) !== 0) {
         const extension = matchInlineExtension(source, index, context, closed)
         if (extension !== null) {
           buffer = flushTextBuffer(nodes, context, buffer, closed)
@@ -192,12 +202,7 @@ export function parseInline(
           continue
         }
       }
-      if (
-        context.inlineReuseUnrestricted ||
-        (context.inlineReuseOpeners !== null &&
-          code < 128 &&
-          context.inlineReuseOpeners[code] === 1)
-      ) {
+      if (context.inlineReuseUnrestricted || (bits & CODE_REUSE_OPENER) !== 0) {
         dirty = true
       }
     }
@@ -211,7 +216,9 @@ export function parseInline(
             if (unclosed !== null) {
               buffer = flushTextBuffer(nodes, context, buffer, closed)
               trailingLiteralWhitespace = 0
-              nodes.push(createCodeSpanNode(context, unclosedCodeSpanValue(source, unclosed), closed))
+              nodes.push(
+                createCodeSpanNode(context, unclosedCodeSpanValue(source, unclosed), closed),
+              )
               index = unclosed.end
               continue
             }
@@ -439,27 +446,26 @@ function hasOpenDelimiter(tail: DelimiterRun | null): boolean {
 /**
  * 返回下一个需要逐字符处理的位置。
  *
- * 普通 ASCII 文本连续段可整体切片；扩展触发字符与候选触发字符都并入同一张
- * 查找表，扫描单遍完成。候选触发字符处由 `checkCandidate` 就地确认：确认
- * 失败继续直扫，确认命中的候选起点（可能回退到窗口内更早位置）成为停点。
+ * 普通 ASCII 文本连续段可整体切片；扩展触发字符、候选字符与核心特殊字符
+ * 并入同一张位标记查找表，扫描单遍完成。候选触发字符处由 `checkCandidate`
+ * 就地确认：确认失败继续直扫，确认命中的候选起点（可能回退到窗口内更早位置）
+ * 成为停点。
  */
 function nextInlineStop(source: string, index: number, context: ParseContext): number {
   if (context.inlineUnrestricted) return index
   const length = source.length
-  const specials = context.inlineSpecials
-  const candidateSpecials = context.inlineCandidateSpecials
-  const aheadSpecials = context.inlineAheadSpecials
-  const triggers = context.inlineTriggers
+  const codes = context.inlineCodes
   let stop = index
   while (stop < length) {
     const code = source.charCodeAt(stop)
-    if (code >= 128 || specials[code] !== 1) {
+    const bits = code < 128 ? codes[code]! : 0
+    if ((bits & CODE_SPECIAL) === 0) {
       stop++
       continue
     }
-    if (candidateSpecials[code] !== 1) {
+    if ((bits & CODE_CANDIDATE) === 0) {
       // 候选起点可能停点之前（如邮箱本地部分跨 `_`），先跨停点确认再真正停下。
-      if (aheadSpecials[code] === 1) {
+      if ((bits & CODE_AHEAD) !== 0) {
         const candidate = confirmInlineAhead(source, stop, index, context)
         if (candidate >= 0) return candidate <= index ? index : candidate
       }
@@ -467,7 +473,7 @@ function nextInlineStop(source: string, index: number, context: ParseContext): n
     }
     const candidate = confirmInlineCandidate(source, stop, index, context)
     if (candidate >= 0) return candidate <= index ? index : candidate
-    if (triggers[code] === 1) break
+    if ((bits & CODE_TRIGGER) !== 0) break
     stop++
   }
   return stop
@@ -745,8 +751,7 @@ function matchEmphasis(
 
   // 直接 splice 出中间节点，避免 slice 与替换数组的两次分配。
   const middle = closerIndex - openerIndex - 1
-  const children =
-    middle > 0 ? mergeTextNodes(nodes.splice(openerIndex + 1, middle)) : []
+  const children = middle > 0 ? mergeTextNodes(nodes.splice(openerIndex + 1, middle)) : []
   let at = openerIndex
   if (opener.length > 0) {
     opener.node.value = delimiterText(opener.char, opener.length)
@@ -856,15 +861,6 @@ function isPunctuation(code: number): boolean {
   }
   if (code < 0xa0) return false
   return UNICODE_PUNCTUATION_OR_SYMBOL.test(String.fromCodePoint(code))
-}
-
-function isAsciiPunctuation(code: number): boolean {
-  return (
-    (code >= 33 && code <= 47) ||
-    (code >= 58 && code <= 64) ||
-    (code >= 91 && code <= 96) ||
-    (code >= 123 && code <= 126)
-  )
 }
 
 function createTextNode(context: ParseContext, value: string, closed: boolean): TextNode {
@@ -993,7 +989,7 @@ function matchUnclosedLinkTarget(
   decodeEntity: ParseContext['decodeEntity'],
 ): UnclosedLinkTarget | null {
   let index = start
-  while (index < source.length && isLinkWhitespaceCode(source.charCodeAt(index))) index++
+  while (index < source.length && isLinkWhitespace(source.charCodeAt(index))) index++
 
   let destination = ''
   if (source.charCodeAt(index) === CHAR_LT) {
@@ -1013,7 +1009,7 @@ function matchUnclosedLinkTarget(
   }
 
   if (index >= source.length) return { destination, title: null }
-  while (index < source.length && isLinkWhitespaceCode(source.charCodeAt(index))) index++
+  while (index < source.length && isLinkWhitespace(source.charCodeAt(index))) index++
   if (index >= source.length) return { destination, title: null }
   if (source.charCodeAt(index) === CHAR_CLOSE_PAREN) return null
 
@@ -1021,7 +1017,7 @@ function matchUnclosedLinkTarget(
   if (title === null) return null
   if (!title.closed) return { destination, title: null }
   index = title.end
-  while (index < source.length && isLinkWhitespaceCode(source.charCodeAt(index))) index++
+  while (index < source.length && isLinkWhitespace(source.charCodeAt(index))) index++
   if (index >= source.length) {
     return { destination, title: decodeEscapesAndEntities(title.value, decodeEntity) }
   }
@@ -1057,7 +1053,7 @@ function scanBareTarget(
   let value = ''
   while (index < source.length) {
     const code = source.charCodeAt(index)
-    if (isLinkWhitespaceCode(code)) break
+    if (isLinkWhitespace(code)) break
     if (code === CHAR_BACKSLASH && isAsciiPunctuation(source.charCodeAt(index + 1))) {
       value += source.slice(index, index + 2)
       index += 2
@@ -1101,10 +1097,6 @@ function scanTitle(
     index++
   }
   return { value, end: source.length, closed: false }
-}
-
-function isLinkWhitespaceCode(code: number): boolean {
-  return code === CHAR_SPACE || code === CHAR_TAB || code === CHAR_LF || code === CHAR_CR
 }
 
 /** 链接文本内不得再出现行内链接（包括图片 alt 中的链接）。 */

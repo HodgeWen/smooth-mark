@@ -2,6 +2,7 @@ import type {
   MarkdownNode,
   MarkdownRenderer,
   RenderContext,
+  RenderFunction,
   RenderOptions,
   TextNode,
 } from './model'
@@ -67,56 +68,10 @@ export function createMarkdownRenderer<T>(options: RenderOptions<T> = {}): Markd
   }
 
   function renderSpecific(node: MarkdownNode): T[] | undefined {
-    switch (node.type) {
-      case 'paragraph':
-        return options.renderer?.paragraph?.(node, context)
-      case 'emphasis':
-        return options.renderer?.emphasis?.(node, context)
-      case 'strong':
-        return options.renderer?.strong?.(node, context)
-      case 'strikethrough':
-        return options.renderer?.strikethrough?.(node, context)
-      case 'link':
-        return options.renderer?.link?.(node, context)
-      case 'image':
-        return options.renderer?.image?.(node, context)
-      case 'autolink':
-        return options.renderer?.autolink?.(node, context)
-      case 'heading':
-        return options.renderer?.heading?.(node, context)
-      case 'blockquote':
-        return options.renderer?.blockquote?.(node, context)
-      case 'container':
-        return options.renderer?.container?.(node, context)
-      case 'list':
-        return options.renderer?.list?.(node, context)
-      case 'listItem':
-        return options.renderer?.listItem?.(node, context)
-      case 'codeBlock':
-        return options.renderer?.codeBlock?.(node, context)
-      case 'codeSpan':
-        return options.renderer?.codeSpan?.(node, context)
-      case 'htmlBlock':
-        return options.renderer?.htmlBlock?.(node, context)
-      case 'htmlInline':
-        return options.renderer?.htmlInline?.(node, context)
-      case 'mathBlock':
-        return options.renderer?.mathBlock?.(node, context)
-      case 'mathInline':
-        return options.renderer?.mathInline?.(node, context)
-      case 'break':
-        return options.renderer?.break?.(node, context)
-      case 'thematicBreak':
-        return options.renderer?.thematicBreak?.(node, context)
-      case 'table':
-        return options.renderer?.table?.(node, context)
-      case 'tableRow':
-        return options.renderer?.tableRow?.(node, context)
-      case 'tableCell':
-        return options.renderer?.tableCell?.(node, context)
-      case 'text':
-        return options.renderer?.text?.(node, context)
-    }
+    // `Renderer<T>` 的键与节点 type 字面量一一对应，按键名索引与逐类型分发等价。
+    const render = options.renderer?.[node.type]
+    if (render === undefined) return undefined
+    return (render as RenderFunction<never, T>)(node as never, context)
   }
 
   /** 缺失渲染函数：容器透传子结果，叶子把原始文本交给 text 渲染函数。 */

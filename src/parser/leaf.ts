@@ -72,12 +72,7 @@ export function parseParagraph(
       }
       const setextLevel = matchSetextUnderline(source, contentStart, lineEnd)
       if (setextLevel !== 0) {
-        pushHeading(
-          state,
-          setextLevel,
-          trimSpace(value),
-          state.closed || lineBreak < source.length,
-        )
+        pushHeading(state, setextLevel, trimSpace(value), state.closed || lineBreak < source.length)
         return nextStart
       }
       if (
@@ -175,7 +170,8 @@ export function parseIndentedCode(state: ScanState, start: number): number {
     }
     const stripped = consumeIndent(source, lineStart, lineEnd, 0, 4, baseAt(state, lineStart))
     const residual = stripped.column - 4
-    value += (residual > 0 ? ' '.repeat(residual) : '') + source.slice(stripped.start, lineEnd) + '\n'
+    value +=
+      (residual > 0 ? ' '.repeat(residual) : '') + source.slice(stripped.start, lineEnd) + '\n'
     lineStart = nextStart
   }
 

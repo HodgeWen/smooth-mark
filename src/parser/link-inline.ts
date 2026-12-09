@@ -1,5 +1,5 @@
 import type { DecodeEntity } from '../model'
-import { decodeEscapesAndEntities } from './escape'
+import { decodeEscapesAndEntities, isAsciiPunctuation } from './escape'
 
 export interface InlineLinkTarget {
   destination: string
@@ -185,12 +185,7 @@ function isUriSchemeValue(value: string): boolean {
   if (!isAsciiLetter(first)) return false
   for (let index = 1; index < colon; index++) {
     const code = value.charCodeAt(index)
-    const ok =
-      isAsciiLetter(code) ||
-      (code >= 48 && code <= 57) ||
-      code === 43 || // +
-      code === CHAR_DOT ||
-      code === CHAR_MINUS
+    const ok = isAsciiAlnum(code) || code === 43 || code === CHAR_DOT || code === CHAR_MINUS
     if (!ok) return false
   }
   return true
@@ -213,7 +208,7 @@ function isEmailValue(value: string): boolean {
   return true
 }
 
-/** 邮箱本地部分允许的字符：字母数字与 `.!#$%&'*+/=?^\`{|}~-`。 */
+/** 邮箱本地部分允许的字符：字母数字与 `.!#$%&'*+/=?^_`{|}~-`。 */
 function isEmailLocalClass(code: number): boolean {
   return (
     isAsciiLetter(code) ||
@@ -367,16 +362,7 @@ function skipLinkWhitespace(source: string, start: number): number {
   return index
 }
 
-function isLinkWhitespace(code: number): boolean {
+/** 链接目标内的空白：空格、制表符与换行。 */
+export function isLinkWhitespace(code: number): boolean {
   return code === CHAR_SPACE || code === CHAR_TAB || code === CHAR_LF || code === CHAR_CR
-}
-
-function isAsciiPunctuation(code: number | undefined): boolean {
-  if (code === undefined) return false
-  return (
-    (code >= 33 && code <= 47) ||
-    (code >= 58 && code <= 64) ||
-    (code >= 91 && code <= 96) ||
-    (code >= 123 && code <= 126)
-  )
 }
