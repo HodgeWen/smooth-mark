@@ -167,10 +167,7 @@ export function matchTaskList(context: ParseContext, text: string): TaskListMatc
     const taskList = extension.taskList
     if (taskList === undefined) continue
     const triggers = taskList.triggers
-    if (
-      triggers !== undefined &&
-      (Number.isNaN(first) || !includesTriggerCode(triggers, first))
-    ) {
+    if (triggers !== undefined && (Number.isNaN(first) || !includesTriggerCode(triggers, first))) {
       continue
     }
     const match = taskList.match(text)
