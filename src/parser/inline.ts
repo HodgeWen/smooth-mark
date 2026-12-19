@@ -190,7 +190,7 @@ export function parseInline(
 
     const code = source.charCodeAt(index)
     if (inlineExtensions.length > 0) {
-      const bits = code < 128 ? context.inlineCodes[code] : 0
+      const bits = code < 128 ? context.inlineCodes[code]! : 0
       if ((bits & CODE_MATCHABLE) !== 0) {
         const extension = matchInlineExtension(source, index, context, closed)
         if (extension !== null) {
@@ -466,12 +466,20 @@ function nextInlineStop(source: string, index: number, context: ParseContext): n
     if ((bits & CODE_CANDIDATE) === 0) {
       // 候选起点可能停点之前（如邮箱本地部分跨 `_`），先跨停点确认再真正停下。
       if ((bits & CODE_AHEAD) !== 0) {
-        const candidate = confirmInlineAhead(source, stop, index, context)
+        const ahead = context.inlineAheadExtensions
+        const candidate =
+          ahead.length === 1
+            ? ahead[0]!.checkAhead!(source, stop, index)
+            : confirmInline(ahead, source, stop, index, true)
         if (candidate >= 0) return candidate <= index ? index : candidate
       }
       break
     }
-    const candidate = confirmInlineCandidate(source, stop, index, context)
+    const candidates = context.inlineCandidates
+    const candidate =
+      candidates.length === 1
+        ? candidates[0]!.checkCandidate!(source, stop, index)
+        : confirmInline(candidates, source, stop, index, false)
     if (candidate >= 0) return candidate <= index ? index : candidate
     if ((bits & CODE_TRIGGER) !== 0) break
     stop++
@@ -479,36 +487,20 @@ function nextInlineStop(source: string, index: number, context: ParseContext): n
   return stop
 }
 
-/** 依次询问各扩展的候选确认，返回最早的候选起点；全部否定返回 -1。 */
-function confirmInlineCandidate(
+/** 依次询问多个扩展的候选或跨停点确认，返回最早的候选起点；全部否定返回 -1。 */
+function confirmInline(
+  extensions: ParseContext['inlineCandidates'],
   source: string,
   position: number,
   index: number,
-  context: ParseContext,
+  ahead: boolean,
 ): number {
-  const candidates = context.inlineCandidates
-  const first = candidates[0]
-  if (first === undefined) return -1
-  if (candidates.length === 1) return first.checkCandidate!(source, position, index)
-  let best = -1
-  for (let entry = 0; entry < candidates.length; entry++) {
-    const found = candidates[entry]!.checkCandidate!(source, position, index)
-    if (found >= 0 && (best < 0 || found < best)) best = found
-  }
-  return best
-}
-
-/** 在核心特殊停点处跨停点确认候选；返回最早的候选起点或 -1。 */
-function confirmInlineAhead(
-  source: string,
-  position: number,
-  index: number,
-  context: ParseContext,
-): number {
-  const extensions = context.inlineAheadExtensions
   let best = -1
   for (let entry = 0; entry < extensions.length; entry++) {
-    const found = extensions[entry]!.checkAhead!(source, position, index)
+    const extension = extensions[entry]!
+    const found = ahead
+      ? extension.checkAhead!(source, position, index)
+      : extension.checkCandidate!(source, position, index)
     if (found >= 0 && (best < 0 || found < best)) best = found
   }
   return best
@@ -648,13 +640,13 @@ function createDelimiter(
   node: TextNode,
   prev: DelimiterRun | null,
 ): DelimiterRun {
-  const { canOpen, canClose } = delimiterFlanking(source, start, end, char)
+  const flanking = delimiterFlanking(source, start, end, char)
   const delimiter: DelimiterRun = {
     char,
     length: end - start,
     originalLength: end - start,
-    canOpen,
-    canClose,
+    canOpen: flanking.canOpen,
+    canClose: flanking.canClose,
     node,
     prev,
     next: null,
@@ -749,29 +741,27 @@ function matchEmphasis(
   opener.length -= use
   closer.length -= use
 
-  // 直接 splice 出中间节点，避免 slice 与替换数组的两次分配。
+  // 合并提取中间节点与替换被消费的定界符，避免多次 splice 搬移数组尾部。
   const middle = closerIndex - openerIndex - 1
-  const children = middle > 0 ? mergeTextNodes(nodes.splice(openerIndex + 1, middle)) : []
-  let at = openerIndex
+  const children = middle > 0 ? mergeTextNodes(nodes.slice(openerIndex + 1, closerIndex)) : []
+
+  let spliceStart = openerIndex
   if (opener.length > 0) {
     opener.node.value = delimiterText(opener.char, opener.length)
-    at = openerIndex + 1
-  } else {
-    nodes.splice(openerIndex, 1)
+    spliceStart = openerIndex + 1
   }
-  if (children.length > 0) {
-    nodes.splice(at, 0, createEmphasisNode(context, children, use === 2, closed))
-    at++
-  }
+  let spliceEnd = closerIndex + 1
   if (closer.length > 0) {
     closer.node.value = delimiterText(closer.char, closer.length)
+    spliceEnd = closerIndex
+  }
+  const deleteCount = spliceEnd - spliceStart
+  if (children.length > 0) {
+    nodes.splice(spliceStart, deleteCount, createEmphasisNode(context, children, use === 2, closed))
   } else {
-    nodes.splice(at, 1)
+    nodes.splice(spliceStart, deleteCount)
   }
 
-  // 被包裹的定界符不再与外侧配对，直接丢弃其栈记录。
-  let between = opener.next
-  while (between !== null && between !== closer) between = between.next
   opener.next = closer
   closer.prev = opener
 

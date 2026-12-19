@@ -194,7 +194,12 @@ function scanBlocks(
     childStarts: [],
     resume,
     resumeAt: resume === null ? 0 : resume.at,
-    scannedLine: null,
+    scannedStart: -1,
+    scannedBreak: 0,
+    scannedEnd: 0,
+    scannedNext: 0,
+    anywhereNext: -2,
+    anywhereChar: '',
   }
   scanLevel(state)
   return state.childStarts
@@ -211,17 +216,17 @@ function scanLevel(state: ScanState): void {
     let lineBreak: number
     let lineEnd: number
     let nextStart: number
-    const cached = state.scannedLine
-    if (cached !== null && cached.start === start) {
-      lineBreak = cached.lineBreak
-      lineEnd = cached.lineEnd
-      nextStart = cached.nextStart
-      state.scannedLine = null
+    if (state.scannedStart === start) {
+      lineBreak = state.scannedBreak
+      lineEnd = state.scannedEnd
+      nextStart = state.scannedNext
+      state.scannedStart = -1
     } else {
       lineBreak = findLineBreak(source, start)
       lineEnd = lineContentEnd(source, lineBreak, start)
       nextStart = nextLineStart(source, lineBreak)
     }
+
     if (isBlankLine(source, start, lineEnd)) {
       if (state.nodes.length > 0) state.sawBlank = true
       start = nextStart
@@ -234,17 +239,23 @@ function scanLevel(state: ScanState): void {
     }
 
     const lineBase = baseAt(state, start)
-    const { indent, contentStart } = measureIndent(source, start, lineEnd, lineBase)
+    let indent = 0
+    let contentStart = start
+    if (start >= lineEnd || source.charCodeAt(start) <= 32) {
+      const measured = measureIndent(source, start, lineEnd, lineBase)
+      indent = measured.indent
+      contentStart = measured.contentStart
+    }
     if (indent >= 4) {
       beginBlock(state, start)
       start = parseIndentedCode(state, start)
       markConsumedBlank(state)
       continue
     }
+    const first = source.charCodeAt(contentStart)
 
     // 未换行的末行仍可能被后续分片改写，流式状态下保持活跃。
     const lineClosed = state.closed || lineBreak < source.length
-    const first = source.charCodeAt(contentStart)
 
     // 按行首字符只尝试可能命中的块起始，避免普通段落行遍历全部匹配器。
     if (first === 35) {
@@ -267,8 +278,21 @@ function scanLevel(state: ScanState): void {
         start = parseFencedCode(state, fence, nextStart)
         continue
       }
-    } else if (first === 42 || first === 45 || first === 95) {
-      if (isThematicBreak(source, contentStart, lineEnd)) {
+    } else if (first === 62) {
+      if (matchBlockquoteMarker(source, contentStart, lineEnd, indent, lineBase) !== null) {
+        beginBlock(state, start)
+        start = parseBlockquote(state, start, scanBlocks)
+        continue
+      }
+    } else if (
+      first === 42 ||
+      first === 45 ||
+      first === 95 ||
+      first === 43 ||
+      (first >= 48 && first <= 57)
+    ) {
+      const ruleChar = first === 42 || first === 45 || first === 95
+      if (ruleChar && isThematicBreak(source, contentStart, lineEnd)) {
         beginBlock(state, start)
         pushThematicBreak(state, lineClosed)
         start = nextStart
@@ -283,28 +307,6 @@ function scanLevel(state: ScanState): void {
           continue
         }
       }
-    } else if (first === 43) {
-      const listMarker = matchListMarker(source, contentStart, lineEnd, indent, lineBase)
-      if (listMarker) {
-        beginBlock(state, start)
-        start = parseList(state, start, listMarker, scanBlocks)
-        markConsumedBlank(state)
-        continue
-      }
-    } else if (first === 62) {
-      if (matchBlockquoteMarker(source, contentStart, lineEnd, indent, lineBase) !== null) {
-        beginBlock(state, start)
-        start = parseBlockquote(state, start, scanBlocks)
-        continue
-      }
-    } else if (first >= 48 && first <= 57) {
-      const listMarker = matchListMarker(source, contentStart, lineEnd, indent, lineBase)
-      if (listMarker) {
-        beginBlock(state, start)
-        start = parseList(state, start, listMarker, scanBlocks)
-        markConsumedBlank(state)
-        continue
-      }
     }
 
     if (hasExtensions) {
@@ -316,7 +318,7 @@ function scanLevel(state: ScanState): void {
       }
     }
 
-    if (source.charCodeAt(contentStart) === 91) {
+    if (first === 91) {
       const match = matchLinkDefinition(source, contentStart, state.context.decodeEntity)
       if (match) {
         if (state.root) state.context.definitionOwner = state.nodes.length

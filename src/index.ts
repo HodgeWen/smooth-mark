@@ -1,6 +1,13 @@
 export { createMarkdownEngine } from './engine'
 export { parseMarkdown } from './parse'
 export { createMarkdownRenderer } from './render'
+export { createMarkdownStream, StreamAttr, StreamToken } from './event-stream'
+export type {
+  MarkdownStream,
+  MarkdownStreamHandler,
+  StreamAttrType,
+  StreamTokenType,
+} from './event-stream'
 export { gfm } from './gfm'
 export { math } from './math'
 export { html } from './html'

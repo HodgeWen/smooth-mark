@@ -96,7 +96,6 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
   let terminated = false
   let innerDirty = true
   let lazyOpen = false
-  let inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
   /** 收行：行文本入列并增量拼接 `built`（行间 `'\n'`），同步惰性与列基线记录。 */
   const addLine = (text: string, lazy: boolean, base: number, at: number): void => {
     lines.push(text)
@@ -121,8 +120,11 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
 
     if (state.lazyStarts?.has(lineStart) === true) {
       if (innerDirty) {
-        inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
-        lazyOpen = hasOpenParagraph(state, scan, inner)
+        lazyOpen = hasOpenParagraph(
+          state,
+          scan,
+          buildSource(lines, built, lazyLines, lineBases, trailingBreak),
+        )
         innerDirty = false
       }
       if (!lazyOpen) {
@@ -159,12 +161,19 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
       }
     }
 
+    if (interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
+      terminated = true
+      break
+    }
     if (innerDirty) {
-      inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
-      lazyOpen = hasOpenParagraph(state, scan, inner)
+      lazyOpen = hasOpenParagraph(
+        state,
+        scan,
+        buildSource(lines, built, lazyLines, lineBases, trailingBreak),
+      )
       innerDirty = false
     }
-    if (!lazyOpen || interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
+    if (!lazyOpen) {
       terminated = true
       break
     }
@@ -184,7 +193,7 @@ export function parseBlockquote(state: ScanState, start: number, scan: ScanBlock
     // terminated 行已在本循环扫描过，挂行界供本层循环头复用。
     stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
   }
-  inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
+  const inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
   const innerStarts = scan(
     state.context,
     inner.source,
@@ -254,6 +263,7 @@ export function parseList(
     childStarts = []
   }
 
+  const tracker: LooseTracker = { loose: false }
   while (true) {
     childStarts.push(lineStart + shift)
     const collected = collectListItem(state, lineStart, marker, scan)
@@ -267,7 +277,7 @@ export function parseList(
     }
     node.children.push(item)
 
-    const tracker: LooseTracker = { loose: false }
+    tracker.loose = false
     scan(
       state.context,
       collected.inner.source,
@@ -323,12 +333,11 @@ function collectListItem(
   let lineBreak: number
   let lineEnd: number
   let nextStart: number
-  const cachedLine = state.scannedLine
-  if (cachedLine !== null && cachedLine.start === start) {
-    lineBreak = cachedLine.lineBreak
-    lineEnd = cachedLine.lineEnd
-    nextStart = cachedLine.nextStart
-    state.scannedLine = null
+  if (state.scannedStart === start) {
+    lineBreak = state.scannedBreak
+    lineEnd = state.scannedEnd
+    nextStart = state.scannedNext
+    state.scannedStart = -1
   } else {
     lineBreak = findLineBreak(source, start)
     lineEnd = lineContentEnd(source, lineBreak, start)
@@ -380,10 +389,13 @@ function collectListItem(
 
   // 空项目后若紧跟空行，项目立即结束；仅同类列表标记可继续该列表。
   if (lines[0] === '' && lineStart < source.length) {
-    let probeBreak = findLineBreak(source, lineStart)
-    let probeEnd = lineContentEnd(source, probeBreak, lineStart)
-    if (isBlankLine(source, lineStart, probeEnd)) {
-      let probeStart = lineStart
+    const blankBreak = findLineBreak(source, lineStart)
+    const blankEnd = lineContentEnd(source, blankBreak, lineStart)
+    if (isBlankLine(source, lineStart, blankEnd)) {
+      const blankNext = nextLineStart(source, blankBreak)
+      let probeStart = blankNext
+      let probeBreak = blankBreak
+      let probeEnd = blankEnd
       while (probeStart < source.length) {
         probeBreak = findLineBreak(source, probeStart)
         probeEnd = lineContentEnd(source, probeBreak, probeStart)
@@ -415,7 +427,7 @@ function collectListItem(
           }
         }
       }
-      stashScannedLine(state, lineStart, lineBreak, lineEnd, nextStart)
+      stashScannedLine(state, lineStart, blankBreak, blankEnd, blankNext)
       return finish(null, false, true)
     }
   }
@@ -426,9 +438,16 @@ function collectListItem(
     nextStart = nextLineStart(source, lineBreak)
 
     if (isBlankLine(source, lineStart, lineEnd)) {
-      if (blankPending === 0 && !blankInOpenBlock) {
-        const inner = buildSource(lines, built, lazyLines, lineBases, trailingBreak)
-        blankInOpenBlock = endsWithOpenFence(state, scan, inner)
+      if (
+        blankPending === 0 &&
+        !blankInOpenBlock &&
+        (built.includes('```') || built.includes('~~~'))
+      ) {
+        blankInOpenBlock = endsWithOpenFence(
+          state,
+          scan,
+          buildSource(lines, built, lazyLines, lineBases, trailingBreak),
+        )
       }
       addLine('', false, baseAt(state, lineStart))
       trailingBreak = lineBreak < source.length
@@ -490,7 +509,7 @@ function collectListItem(
       return finish(candidate, blankPending > 0, true)
     }
 
-    if (blankPending === 0) {
+    if (blankPending === 0 && !interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
       if (innerDirty) {
         lazyOpen = hasOpenParagraph(
           state,
@@ -499,7 +518,7 @@ function collectListItem(
         )
         innerDirty = false
       }
-      if (lazyOpen && !interruptsLazyContinuation(source, lineStart, lineEnd, lineBase)) {
+      if (lazyOpen) {
         addLine(source.slice(skipWhitespace(source, lineStart, lineEnd), lineEnd), true, lineBase)
         trailingBreak = lineBreak < source.length
         lineStart = nextStart
@@ -527,27 +546,12 @@ function buildSource(
     (lines.length === 0 ? '' : built) +
     (trailingBreak || (lines.length > 0 && lines[lines.length - 1] === '') ? '\n' : '')
   // 没有制表符时列基线不参与缩进计算，无需构造逐行 Map。
-  if (source.indexOf('\t') < 0) {
-    let lazyStarts: Set<number> | null = null
-    let offset = 0
-    for (let index = 0; index < lines.length; index++) {
-      if (lazyLines[index]) {
-        if (!lazyStarts) lazyStarts = new Set()
-        lazyStarts.add(offset)
-      }
-      offset += lines[index]!.length + (index < lines.length - 1 ? 1 : 0)
-    }
-    return { source, lazyStarts, lineBases: null }
-  }
-  const lineBases = new Map<number, number>()
+  const lineBases = source.includes('\t') ? new Map<number, number>() : null
   let lazyStarts: Set<number> | null = null
   let offset = 0
   for (let index = 0; index < lines.length; index++) {
-    lineBases.set(offset, bases[index] ?? 0)
-    if (lazyLines[index]) {
-      if (!lazyStarts) lazyStarts = new Set()
-      lazyStarts.add(offset)
-    }
+    if (lineBases !== null) lineBases.set(offset, bases[index] ?? 0)
+    if (lazyLines[index]) (lazyStarts ??= new Set()).add(offset)
     offset += lines[index]!.length + (index < lines.length - 1 ? 1 : 0)
   }
   return { source, lazyStarts, lineBases }

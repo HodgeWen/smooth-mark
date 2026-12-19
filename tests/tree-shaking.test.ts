@@ -4,9 +4,12 @@ import * as root from '../src/index'
 describe('根入口导出', () => {
   it('根入口同时导出两种形态、共享渲染与全部可选语法工厂', () => {
     expect(Object.keys(root).sort()).toEqual([
+      'StreamAttr',
+      'StreamToken',
       'container',
       'createMarkdownEngine',
       'createMarkdownRenderer',
+      'createMarkdownStream',
       'gfm',
       'html',
       'math',

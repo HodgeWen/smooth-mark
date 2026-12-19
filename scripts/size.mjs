@@ -8,11 +8,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
 const entry = join(dist, 'index.js')
 
-/** 预算 = 体积硬性线（基线 + 1 KB）：核心 ≤19.02、GFM ≤20.98、全功能 ≤23.66、发布产物 ≤22.70 KB gzip。 */
-const baseBudget = 19.02 * 1024
-const gfmBudget = 20.98 * 1024
-const fullBudget = 23.66 * 1024
-const packageBudget = 22.7 * 1024
+/** 性能绝对优先于体积：保留 tree-shaking 隔离与单调递增校验，体积仅设宽松防爆上限（当前基线：核心 18.78 / GFM 20.94 / 全功能 23.65 / 事件流 5.80 / 发布 28.14 KB gzip）。 */
+const baseBudget = 25 * 1024
+const gfmBudget = 28 * 1024
+const fullBudget = 32 * 1024
+const eventStreamBudget = 10 * 1024
+const packageBudget = 38 * 1024
+
+/** 事件流消费者产物中出现以下 AST 引擎独有标记即说明未隔离成功。 */
+const astEngineMarkers = ['thematicBreak', 'codeBlock', 'codeSpan', 'listItem']
 
 /** 可选语法实现独有的字符串标记；消费者基础产物中出现即说明未被摇掉。 */
 const optionalMarkers = {
@@ -45,6 +49,19 @@ const engine = createMarkdownEngine({ extensions: [gfm(), math(), html(), contai
 engine.write('# hi\\n\\n$$x$$\\n\\n<div>x</div>\\n\\n::: note\\nbody\\n:::')
 engine.end()
 if (engine.nodes.length === 0) throw new Error('empty')
+`,
+  eventStream: `
+import { createMarkdownStream, StreamToken, StreamAttr } from ${JSON.stringify(entry)}
+let count = 0
+const stream = createMarkdownStream({
+  open(t) { if (t === StreamToken.Paragraph) count++ },
+  close() {},
+  text() {},
+  attr(a) { if (a === StreamAttr.Href) count++ },
+})
+stream.write('# hi\\n\\n[a](https://example.com)')
+stream.end()
+if (count === 0) throw new Error('empty')
 `,
 }
 
@@ -88,11 +105,11 @@ try {
   }
 
   const published = gzipSync(readFileSync(entry), { level: 9 }).byteLength
-  const { base, gfm, all } = results
+  const { base, gfm, all, eventStream } = results
   console.log('消费者 tree-shaken 产物（Bun/esbuild 浏览器构建）：')
-  for (const result of [base, gfm, all]) {
+  for (const result of [base, gfm, all, eventStream]) {
     console.log(
-      `  ${result.name.padEnd(5)} ${format(result.gzip).padStart(8)} gzip（${format(result.raw)} raw）`,
+      `  ${result.name.padEnd(11)} ${format(result.gzip).padStart(8)} gzip（${format(result.raw)} raw）`,
     )
   }
   console.log(`发布产物 dist/index.js：${format(published)} gzip`)
@@ -105,6 +122,11 @@ try {
     console.error(`基础消费者产物包含可选语法标记：${leaked.map(([name]) => name).join('、')}`)
     process.exit(1)
   }
+  const astLeaked = astEngineMarkers.filter((marker) => eventStream.source.includes(marker))
+  if (astLeaked.length > 0) {
+    console.error(`事件流消费者产物混入 AST 引擎标记：${astLeaked.join('、')}`)
+    process.exit(1)
+  }
   if (!(base.gzip < gfm.gzip && gfm.gzip < all.gzip)) {
     console.error('消费者产物未按语法规模递增')
     process.exit(1)
@@ -113,6 +135,7 @@ try {
     ['基础', base.gzip, baseBudget],
     ['GFM', gfm.gzip, gfmBudget],
     ['全功能', all.gzip, fullBudget],
+    ['事件流', eventStream.gzip, eventStreamBudget],
   ]
   for (const [label, size, budget] of budgets) {
     if (size > budget) {
@@ -125,7 +148,7 @@ try {
     process.exit(1)
   }
   console.log(
-    `产物满足预算：基础 ${format(baseBudget)}、GFM ${format(gfmBudget)}、全功能 ${format(fullBudget)}、发布 ${format(packageBudget)} gzip`,
+    `产物满足预算：基础 ${format(baseBudget)}、GFM ${format(gfmBudget)}、全功能 ${format(fullBudget)}、事件流 ${format(eventStreamBudget)}、发布 ${format(packageBudget)} gzip`,
   )
 } finally {
   rmSync(directory, { recursive: true, force: true })

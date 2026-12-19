@@ -111,7 +111,7 @@ export function matchBlockExtension(
   for (const extension of state.context.extensions) {
     const block = extension.block
     if (block === undefined) continue
-    if (!blockMayStart(source, block, start, lineEnd)) continue
+    if (!blockMayStart(state, source, block, start, lineEnd)) continue
     if (block.canStart(state, start, lineEnd, nextStart)) return block
   }
   return null
@@ -119,6 +119,7 @@ export function matchBlockExtension(
 
 /** 按扩展声明的触发字符快速跳过不可能命中的行。 */
 function blockMayStart(
+  state: ScanState,
   source: string,
   block: BlockExtension,
   start: number,
@@ -127,6 +128,13 @@ function blockMayStart(
   const triggers = block.triggers
   if (triggers === undefined) return true
   if (block.triggerAnywhere === true) {
+    if (triggers.length === 1 && (state.anywhereNext === -2 || state.anywhereChar === triggers)) {
+      if (state.anywhereNext === -2 || (state.anywhereNext >= 0 && state.anywhereNext < start)) {
+        state.anywhereNext = source.indexOf(triggers, start)
+        state.anywhereChar = triggers
+      }
+      return state.anywhereNext >= 0 && state.anywhereNext < lineEnd
+    }
     // 限定在行内扫描：indexOf 会越过行尾继续向前，令无触发字符的行多扫全文。
     for (let index = 0; index < triggers.length; index++) {
       const code = triggers.charCodeAt(index)

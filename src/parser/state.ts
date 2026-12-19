@@ -102,9 +102,15 @@ export interface ScanState {
   resumeAt: number
   /**
    * 子流程返回「已扫描过的行起点」前挂入的行界，供本层循环头免重复扫描；
-   * 行起点与本层当前行不一致时忽略。子流程各自写入，本层独占消费。
+   * 使用标量字段避免临时对象分配，`scannedStart < 0` 表示无效。
    */
-  scannedLine: { start: number; lineBreak: number; lineEnd: number; nextStart: number } | null
+  scannedStart: number
+  scannedBreak: number
+  scannedEnd: number
+  scannedNext: number
+  /** 首个 `triggerAnywhere` 单字符块级扩展在本层源码中的下一个命中位置。 */
+  anywhereNext: number
+  anywhereChar: string
 }
 
 /** 取某行逻辑 0 列对应的文档绝对列；根级文档为 0。 */
@@ -120,7 +126,10 @@ export function stashScannedLine(
   lineEnd: number,
   nextStart: number,
 ): void {
-  state.scannedLine = { start, lineBreak, lineEnd, nextStart }
+  state.scannedStart = start
+  state.scannedBreak = lineBreak
+  state.scannedEnd = lineEnd
+  state.scannedNext = nextStart
 }
 
 /** 行内扫描必须逐字符处理的核心语法字符。 */
