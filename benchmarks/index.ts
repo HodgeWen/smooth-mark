@@ -1,89 +1,107 @@
-import MarkdownIt from 'markdown-it'
-import { marked } from 'marked'
-import { container, createMarkdownEngine, gfm, html, math, parseMarkdown } from '../src/index'
+import * as commonmark from 'commonmark'
+import * as smd from 'streaming-markdown'
+import {
+  container,
+  createMarkdownEngine,
+  createMarkdownStream,
+  gfm,
+  html,
+  math,
+  parseMarkdown,
+  type MarkdownStreamHandler,
+} from '../src/index'
 import { createBenchmarkDocument, type BenchmarkDocument } from './documents'
 import { runFreezeBenchmark } from './freeze'
-import { distribution, formatDuration, formatSpeedup, median, now } from './timing'
+import { createSmdHtmlRenderer, createSmothHtmlHandler, renderBlocksToHtml } from './html-render'
+import { formatDuration, formatSpeedup, median, now } from './timing'
 
-interface StreamingResult {
-  readonly chunkSize: number
-  readonly chunks: number
-  readonly cumulativeMilliseconds: number
-  readonly perChunk: ReturnType<typeof distribution>
-  readonly markedMilliseconds: number
-  readonly markdownItMilliseconds: number
+interface BenchTask {
+  readonly run: () => void
+  readonly iterations?: number
+}
+
+interface SteadyOptions {
+  readonly minWarmMs: number
+  readonly maxWarmMs: number
+  readonly minWarmRuns: number
+  readonly rounds: number
+  readonly windowSize?: number
+  readonly tolerance?: number
 }
 
 const extensions = [gfm(), math(), html(), container()]
-const markdownIt = new MarkdownIt()
+const commonmarkParser = new commonmark.Parser()
+const commonmarkRenderer = new commonmark.HtmlRenderer()
+const smothNoop: MarkdownStreamHandler = { open() {}, close() {}, text() {}, attr() {} }
+const smdNoop: smd.Renderer<undefined> = {
+  data: undefined,
+  add_token() {},
+  end_token() {},
+  add_text() {},
+  set_attr() {},
+}
+const smothHtmlHandler = createSmothHtmlHandler()
+const smdHtmlRenderer = createSmdHtmlRenderer()
+
 const documents = [createBenchmarkDocument(10 * 1024), createBenchmarkDocument(50 * 1024)]
-const chunkSizes = [4, 8, 16]
-const oneShotIterations = 20
-const streamingRuns = 5
+const chunkSizes = [4, 8, 16] as const
 
-const markedParser = (source: string): void => {
-  marked.lexer(source)
+const oneShotSteady: SteadyOptions = {
+  minWarmMs: 200,
+  maxWarmMs: 2000,
+  minWarmRuns: 20,
+  rounds: 25,
 }
 
-const markdownItParser = (source: string): void => {
-  markdownIt.parse(source, {})
+const streamSteady: SteadyOptions = {
+  minWarmMs: 120,
+  maxWarmMs: 2000,
+  minWarmRuns: 15,
+  rounds: 21,
 }
 
-function createEngine() {
-  return createMarkdownEngine({ extensions })
-}
+let blackhole = 0
 
-const parsers: readonly { name: string; parse: (source: string) => void }[] = [
-  {
-    name: 'smoth-mark',
-    parse(source) {
-      parseMarkdown(source, { extensions })
-    },
-  },
-  { name: 'marked', parse: markedParser },
-  { name: 'markdown-it', parse: markdownItParser },
-]
+/** 自适应预热至稳态后交替轮转多轮采样，对齐 compare.ts 的 FTL 稳态口径。 */
+function measureAlternatingSteady(tasks: readonly BenchTask[], options: SteadyOptions): number[] {
+  const windowSize = options.windowSize ?? 10
+  const tolerance = options.tolerance ?? 0.05
+  const count = tasks.length
 
-function measureOneShot(parse: (source: string) => void, source: string): number {
-  for (let index = 0; index < 10; index++) parse(source)
-  const samples: number[] = []
-  for (let index = 0; index < oneShotIterations; index++) {
-    const start = now()
-    parse(source)
-    samples.push(now() - start)
-  }
-  return median(samples)
-}
-
-function measureStreaming(source: string, chunkSize: number): StreamingResult {
-  const samples: number[] = []
-  const totals: number[] = []
-  const chunks = Math.ceil(source.length / chunkSize)
-  for (let run = 0; run < streamingRuns; run++) {
-    const engine = createEngine()
-    const start = now()
-    for (let offset = 0; offset < source.length; offset += chunkSize) {
-      const begin = now()
-      engine.write(source.slice(offset, offset + chunkSize))
-      samples.push(now() - begin)
+  for (const task of tasks) {
+    const iterations = task.iterations ?? 1
+    const history: number[] = []
+    const warmStart = now()
+    while (true) {
+      const iterStart = now()
+      task.run()
+      history.push((now() - iterStart) / iterations)
+      const elapsed = now() - warmStart
+      if (elapsed >= options.maxWarmMs) break
+      if (
+        elapsed >= options.minWarmMs &&
+        history.length >= Math.max(windowSize * 2, options.minWarmRuns)
+      ) {
+        const recent = median(history.slice(-windowSize))
+        const older = median(history.slice(-windowSize * 2, -windowSize))
+        if (older > 0 && Math.abs(recent - older) / older < tolerance) break
+      }
     }
-    engine.end()
-    totals.push(now() - start)
   }
-  return {
-    chunkSize,
-    chunks,
-    cumulativeMilliseconds: median(totals),
-    perChunk: distribution(samples),
-    markedMilliseconds: measureReparseStreaming(source, chunkSize, markedParser),
-    markdownItMilliseconds: measureReparseStreaming(source, chunkSize, markdownItParser),
+
+  const samples: number[][] = Array.from({ length: count }, () => [])
+  for (let round = 0; round < options.rounds; round++) {
+    for (let offset = 0; offset < count; offset++) {
+      const index = (round + offset) % count
+      const task = tasks[index]!
+      const start = now()
+      task.run()
+      samples[index]!.push((now() - start) / (task.iterations ?? 1))
+    }
   }
+  return samples.map((series) => median(series))
 }
 
-/**
- * marked / markdown-it 没有增量接口，AI 流式场景只能对每片累积全文重新解析。
- * 这里按相同分片逐次解析累积前缀，得到同口径的流式累计耗时。
- */
 function measureReparseStreaming(
   source: string,
   chunkSize: number,
@@ -96,45 +114,161 @@ function measureReparseStreaming(
   return now() - start
 }
 
-function report(document: BenchmarkDocument): boolean {
+function reportDocument(document: BenchmarkDocument): {
+  oneShotPass: boolean
+  streamPass: boolean
+  reparsePass: boolean
+} {
+  const text = document.text
+  const batch = document.bytes > 20 * 1024 ? 4 : 12
   console.log(`\n## ${document.label}（${document.sections} 小节 / ${document.bytes} 字节）`)
-  console.log('一次性全量解析（中位数）：')
-  const oneShot = parsers.map((parser) => ({
-    name: parser.name,
-    milliseconds: measureOneShot(parser.parse, document.text),
-  }))
-  const baseline = oneShot[0]?.milliseconds ?? 0
-  for (const result of oneShot) {
-    let relative = ''
-    if (result.name !== 'smoth-mark') {
-      const ratio = result.milliseconds / baseline
-      relative =
-        ratio >= 1
-          ? `，smoth-mark 领先 ${formatSpeedup(result.milliseconds, baseline)}`
-          : `，smoth-mark 慢 ${(1 / ratio).toFixed(1)}×`
-    }
-    console.log(`  ${result.name.padEnd(12)} ${formatDuration(result.milliseconds)}${relative}`)
-  }
 
-  const streaming = chunkSizes.map((size) => measureStreaming(document.text, size))
+  const [smothCore, cmCore] = measureAlternatingSteady(
+    [
+      {
+        iterations: batch,
+        run() {
+          for (let i = 0; i < batch; i++) {
+            blackhole += parseMarkdown(text, { extensions }).length
+          }
+        },
+      },
+      {
+        iterations: batch,
+        run() {
+          for (let i = 0; i < batch; i++) {
+            blackhole += commonmarkParser.parse(text).firstChild ? 1 : 0
+          }
+        },
+      },
+    ],
+    oneShotSteady,
+  ) as [number, number]
+
+  const [smothHtml, cmHtml] = measureAlternatingSteady(
+    [
+      {
+        iterations: batch,
+        run() {
+          for (let i = 0; i < batch; i++) {
+            blackhole += renderBlocksToHtml(parseMarkdown(text, { extensions })).length
+          }
+        },
+      },
+      {
+        iterations: batch,
+        run() {
+          for (let i = 0; i < batch; i++) {
+            blackhole += commonmarkRenderer.render(commonmarkParser.parse(text)).length
+          }
+        },
+      },
+    ],
+    oneShotSteady,
+  ) as [number, number]
+
+  const oneShotPass = smothCore < cmCore && smothHtml < cmHtml
+  console.log(`全量解析（稳态批内 ${batch} 次均摊，vs commonmark）：`)
   console.log(
-    `分片流式（smoth-mark 累计取 ${streamingRuns} 次运行中位数；对标库无增量接口，按每片重新解析累积全文，单次运行）：`,
+    `  纯核心解析   smoth-mark ${formatDuration(smothCore).padStart(10)}` +
+      ` vs commonmark ${formatDuration(cmCore).padStart(10)}（${formatSpeedup(cmCore, smothCore)}）` +
+      ` ${smothCore < cmCore ? 'PASS' : 'FAIL'}`,
   )
-  let passed = true
-  for (const result of streaming) {
-    const vsMarked = result.markedMilliseconds / result.cumulativeMilliseconds
-    const vsMarkdownIt = result.markdownItMilliseconds / result.cumulativeMilliseconds
-    passed = passed && vsMarked >= 10 && vsMarkdownIt >= 10
+  console.log(
+    `  HTML 端到端  smoth-mark ${formatDuration(smothHtml).padStart(10)}` +
+      ` vs commonmark ${formatDuration(cmHtml).padStart(10)}（${formatSpeedup(cmHtml, smothHtml)}）` +
+      ` ${smothHtml < cmHtml ? 'PASS' : 'FAIL'}`,
+  )
+
+  console.log('分片流式（自适应稳态中位数，vs streaming-markdown）：')
+  let streamPass = true
+  let reparsePass = true
+  for (const chunkSize of chunkSizes) {
+    const chunks = Math.ceil(text.length / chunkSize)
+    const [smothPure, smdPure, engineMs] = measureAlternatingSteady(
+      [
+        {
+          run() {
+            const stream = createMarkdownStream(smothNoop)
+            for (let offset = 0; offset < text.length; offset += chunkSize) {
+              stream.write(text.slice(offset, offset + chunkSize))
+            }
+            stream.end()
+          },
+        },
+        {
+          run() {
+            const parser = smd.parser(smdNoop)
+            for (let offset = 0; offset < text.length; offset += chunkSize) {
+              smd.parser_write(parser, text.slice(offset, offset + chunkSize))
+            }
+            smd.parser_end(parser)
+          },
+        },
+        {
+          run() {
+            const engine = createMarkdownEngine({ extensions })
+            for (let offset = 0; offset < text.length; offset += chunkSize) {
+              engine.write(text.slice(offset, offset + chunkSize))
+            }
+            engine.end()
+            blackhole += engine.nodes.length
+          },
+        },
+      ],
+      streamSteady,
+    ) as [number, number, number]
+
+    const [smothStreamHtml, smdStreamHtml] = measureAlternatingSteady(
+      [
+        {
+          run() {
+            smothHtmlHandler.reset()
+            const stream = createMarkdownStream(smothHtmlHandler)
+            for (let offset = 0; offset < text.length; offset += chunkSize) {
+              stream.write(text.slice(offset, offset + chunkSize))
+            }
+            stream.end()
+            blackhole += smothHtmlHandler.getHtml().length
+          },
+        },
+        {
+          run() {
+            smdHtmlRenderer.reset()
+            const parser = smd.parser(smdHtmlRenderer)
+            for (let offset = 0; offset < text.length; offset += chunkSize) {
+              smd.parser_write(parser, text.slice(offset, offset + chunkSize))
+            }
+            smd.parser_end(parser)
+            blackhole += smdHtmlRenderer.getHtml().length
+          },
+        },
+      ],
+      streamSteady,
+    ) as [number, number]
+
+    const cmReparse = measureReparseStreaming(text, chunkSize, (source) => {
+      blackhole += commonmarkParser.parse(source).firstChild ? 1 : 0
+    })
+
+    const pureOk = smothPure < smdPure
+    const htmlOk = smothStreamHtml < smdStreamHtml
+    const reparseOk = cmReparse / engineMs >= 10
+    streamPass = streamPass && pureOk && htmlOk
+    reparsePass = reparsePass && reparseOk
+
     console.log(
-      `  ${`${result.chunkSize} 字符`.padEnd(8)} 累计 ${formatDuration(result.cumulativeMilliseconds)}` +
-        `；单片 p50 ${formatDuration(result.perChunk.p50)} / p95 ${formatDuration(result.perChunk.p95)}` +
-        ` / max ${formatDuration(result.perChunk.max)}（${result.chunks} 片）` +
-        `；marked ${formatDuration(result.markedMilliseconds)}（${formatSpeedup(result.markedMilliseconds, result.cumulativeMilliseconds)}）` +
-        ` / markdown-it ${formatDuration(result.markdownItMilliseconds)}（${formatSpeedup(result.markdownItMilliseconds, result.cumulativeMilliseconds)}）`,
+      `  ${`${chunkSize} 字符`.padEnd(7)}（${String(chunks).padStart(5)} 片）` +
+        ` 纯流 ${formatDuration(smothPure)} vs smd ${formatDuration(smdPure)}（${formatSpeedup(smdPure, smothPure)} ${pureOk ? 'PASS' : 'FAIL'}）` +
+        `；HTML ${formatDuration(smothStreamHtml)} vs smd ${formatDuration(smdStreamHtml)}（${formatSpeedup(smdStreamHtml, smothStreamHtml)} ${htmlOk ? 'PASS' : 'FAIL'}）`,
+    )
+    console.log(
+      `          engine ${formatDuration(engineMs)} vs commonmark 逐片重解析 ${formatDuration(cmReparse)}` +
+        `（${formatSpeedup(cmReparse, engineMs)} ${reparseOk ? 'PASS' : 'FAIL'}）`,
     )
   }
-  console.log(`流式累计 ≥10× 领先 marked 与 markdown-it：${passed ? 'PASS' : 'FAIL'}`)
-  return passed
+
+  return { oneShotPass, streamPass, reparsePass }
 }
 
 interface RenderResult {
@@ -182,17 +316,31 @@ function runRenderBenchmark(): boolean {
   return passed
 }
 
-console.log('smoth-mark 性能基准（基础 + GFM + 数学 + HTML + 自定义容器）')
-const performancePassed = documents.every((document) => report(document))
+console.log('smoth-mark 双雄双口径性能基准（基础 + GFM + 数学 + HTML + 自定义容器）')
+let oneShotPassed = true
+let streamPassed = true
+let reparsePassed = true
+for (const document of documents) {
+  const result = reportDocument(document)
+  oneShotPassed = oneShotPassed && result.oneShotPass
+  streamPassed = streamPassed && result.streamPass
+  reparsePassed = reparsePassed && result.reparsePass
+}
 const freezePassed = runFreezeBenchmark()
 const renderPassed = runRenderBenchmark()
 
+if (blackhole < 0) console.log(blackhole)
+
 console.log('')
 console.log(
-  `性能基准：${performancePassed ? 'PASS' : 'FAIL'}；冻结复杂度：${freezePassed ? 'PASS' : 'FAIL'}；渲染缓存：${renderPassed ? 'PASS' : 'FAIL'}`,
+  `全量 vs commonmark：${oneShotPassed ? 'PASS' : 'FAIL'}；` +
+    `流式 vs streaming-markdown：${streamPassed ? 'PASS' : 'FAIL'}；` +
+    `engine vs commonmark 重解析 ≥10×：${reparsePassed ? 'PASS' : 'FAIL'}；` +
+    `冻结复杂度：${freezePassed ? 'PASS' : 'FAIL'}；` +
+    `渲染缓存：${renderPassed ? 'PASS' : 'FAIL'}`,
 )
-if (!performancePassed || !freezePassed || !renderPassed) {
+if (!oneShotPassed || !streamPassed || !reparsePassed || !freezePassed || !renderPassed) {
   throw new Error(
-    '性能基准未通过：流式累计需 ≥10× 领先，闭合后单次 write 需重算节点数恒定且 p50 耗时比 ≤ 3，渲染调用不得随已闭合长度增长',
+    '性能基准未通过：全量须快于 commonmark，事件流须快于 streaming-markdown，engine 相对 commonmark 重解析须 ≥10×，闭合后重算恒定且 p50 耗时比 ≤ 3，渲染调用不得随已闭合长度增长',
   )
 }

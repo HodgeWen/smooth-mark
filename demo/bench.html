@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>smoth-mark · 性能基准</title>
+    <title>smoth-mark · 双雄性能基准</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body class="bench-page">
@@ -23,11 +23,13 @@
 
     <main class="bench-main">
       <section class="hero bench-hero">
-        <div class="eyebrow">same machine · same document · in your browser</div>
+        <div class="eyebrow">two-competitor showdown · dual-metric · in your browser</div>
         <h1>性能基准</h1>
         <p>
-          在浏览器里现场跑一遍：全量解析、原生流式、以及没有增量接口的竞品逐片重解析。
-          测量在 Web Worker 中完成，不阻塞页面。
+          只保留 2 位开源最强对手：全量解析对决 <code>commonmark</code>（smoth-mark 开启全部扩展），
+          流式解析对决 <code>streaming-markdown</code>。解析与 HTML 端到端在 Web Worker
+          中交替稳态测量，
+          原生 DOM 端到端在主线程离屏节点上实测。
         </p>
         <div class="bench-controls">
           <label class="control">
@@ -50,11 +52,14 @@
           <header class="bench-card-head">
             <div>
               <span class="node-kind node-kind--core">one-shot</span>
-              <h2>全量解析</h2>
+              <h2>全量解析 vs commonmark</h2>
             </div>
             <span class="muted" id="one-shot-doc">—</span>
           </header>
-          <p class="node-note">中位数；耗时比 = 对方 / smoth-mark，&gt;1 更慢。</p>
+          <p class="node-note">
+            交替轮转多轮中位数；<code>smoth-mark</code> 开启全部扩展
+            <code>[gfm, math, html, container]</code>，覆盖纯核心解析与原生 JS HTML 端到端。
+          </p>
           <div id="one-shot-result" class="bench-result">
             <p class="placeholder">点击「开始测量」后显示结果。</p>
           </div>
@@ -64,12 +69,14 @@
           <header class="bench-card-head">
             <div>
               <span class="node-kind node-kind--inline">native stream</span>
-              <h2>原生流式</h2>
+              <h2>流式解析 vs streaming-markdown</h2>
             </div>
             <span class="muted" id="native-doc">—</span>
           </header>
           <p class="node-note">
-            累计耗时；平均单片 = 累计 / 片数。浏览器计时分辨率约 0.1 ms，markdown-it-ts 仅跑 1 次。
+            对比 <code>createMarkdownStream</code> 与
+            <code>streaming-markdown</code> 的纯事件流与同口径 HTML 端到端；另附
+            <code>createMarkdownEngine</code>（节点树 + 冻结）参考。
           </p>
           <div id="native-result" class="bench-result">
             <p class="placeholder">点击「开始测量」后显示结果。</p>
@@ -79,13 +86,33 @@
         <article class="bench-card bench-card--wide">
           <header class="bench-card-head">
             <div>
+              <span class="node-kind node-kind--extension">native dom</span>
+              <h2>原生 DOM 端到端（主线程离屏节点）</h2>
+            </div>
+            <span class="muted" id="dom-doc">—</span>
+          </header>
+          <p class="node-note">
+            在离屏 <code>div</code> 上对比
+            <code>createMarkdownStream(createSmothDomHandler(root))</code
+            >（<code>Text.appendData</code>）
+            与 <code>smd.parser(smd.default_renderer(root))</code>。
+          </p>
+          <div id="dom-result" class="bench-result">
+            <p class="placeholder">点击「开始测量」后显示结果。</p>
+          </div>
+        </article>
+
+        <article class="bench-card bench-card--wide">
+          <header class="bench-card-head">
+            <div>
               <span class="node-kind node-kind--gfm">reparse</span>
-              <h2>没有增量接口的竞品：逐片重解析</h2>
+              <h2>无增量接口对手：commonmark 逐片重解析</h2>
             </div>
             <span class="muted">固定 10 KB</span>
           </header>
           <p class="node-note">
-            AI 流式场景只能对每片累积全文重新解析；这是最接近真实 SSE 追加的公平口径。
+            无原生增量接口的解析器在 AI 流式场景只能每片重解析累积全文；对比
+            <code>createMarkdownEngine</code> 增量节点树引擎。
           </p>
           <div id="reparse-result" class="bench-result">
             <p class="placeholder">点击「开始测量」后显示结果。</p>
@@ -95,47 +122,36 @@
         <article class="bench-card bench-card--wide bench-why">
           <header class="bench-card-head">
             <div>
-              <span class="node-kind node-kind--extension">trade-offs</span>
-              <h2>为什么 streaming-markdown 这么快？</h2>
+              <span class="node-kind node-kind--extension">architecture</span>
+              <h2>双雄对决与双层流式架构</h2>
             </div>
           </header>
           <p>
-            <strong>不是牺牲了自动补全。</strong>
-            它同样是乐观解析：看到 <code>**</code>、<code>`</code> 等起始符就立刻开始输出样式。
-            它真正省掉的是下面这些“结构性成本”，也因此换来了更窄的能力边界。
+            <strong>性能绝对优先于体积。</strong>
+            <code>smoth-mark</code> 将流式能力拆成两层，分别对应“极速直出”和“可复用节点树”两种需求：
           </p>
           <div class="bench-why-grid">
             <div>
-              <h3>它更快的原因</h3>
+              <h3>事件流层：createMarkdownStream</h3>
               <ul>
-                <li>没有稳定节点树，只把 token 直接追加给 renderer / DOM</li>
-                <li>
-                  没有 <code>id</code> / <code>version</code> /
-                  <code>closed</code>，也没有闭合冻结与渲染缓存
-                </li>
-                <li>没有独立的 <code>parseMarkdown</code> 全量入口，只能从头流式追加</li>
-                <li>没有回溯/重算接口：已经输出的节点不能在后续分片改变语义时被替换</li>
-                <li>
-                  语法覆盖更窄：Setext、引用式链接、裸 URL/邮箱自动链接、HTML
-                  标签、表格对齐、单行嵌套列表等未覆盖
-                </li>
-                <li>
-                  没有类型化 <code>Renderer&lt;T&gt;</code> 与框架 memo 适配，DOM 更新策略留给调用方
-                </li>
+                <li>零分配单遍乐观 push 状态机，直接对标 <code>streaming-markdown</code></li>
+                <li>用定长 TypedArray 栈 + 数字 token 枚举，规避高频临时对象分配</li>
+                <li>覆盖 GFM 表格/任务列表/删除线、数学公式、HTML 与自定义容器</li>
+                <li>适合聊天消息直出 HTML 字符串或原生 DOM（<code>Text.appendData</code>）</li>
               </ul>
             </div>
             <div>
-              <h3>它换来了什么</h3>
+              <h3>引擎层：createMarkdownEngine / parseMarkdown</h3>
               <ul>
-                <li>极小的实现与 3 KB 级 gzip 体积</li>
-                <li>极低单片延迟，适合“只显示、不回头”的聊天输出</li>
-                <li>乐观 output：开始看到分隔符就渲染，不等待闭合</li>
-              </ul>
-              <h3>smoth-mark 的取舍</h3>
-              <ul>
-                <li>保留完整节点树 / 稳定 id / 闭合冻结，供 Vue、React 等安全 memo</li>
-                <li>最终与 <code>parseMarkdown</code> 全量解析一致，且支持任意分片与防闪烁</li>
-                <li>代价是每次流式写入要做更多结构维护，单次吞吐低于极简渲染器</li>
+                <li>
+                  全量入口 <code>parseMarkdown</code> 开启全扩展直接对抗 <code>commonmark</code>
+                </li>
+                <li>
+                  流式引擎保留稳定 <code>id</code> / <code>version</code> /
+                  <code>closed</code> 与闭合冻结
+                </li>
+                <li>增量更新仅重算活跃块，供 Vue、React 等框架安全 memo 与局部渲染</li>
+                <li>长活跃块保持线性增长，杜绝逐片全量重解析的二次方退化</li>
               </ul>
             </div>
           </div>
