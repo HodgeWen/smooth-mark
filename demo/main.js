@@ -45,7 +45,7 @@ const fullRenderer = createMarkdownRenderer({ renderer: htmlRenderer })
 let fullNodes = []
 let mode = 'stream'
 let blockElements = new Map()
-let pendingChanges = new Set()
+let pendingBlocks = new Set()
 let renderScheduled = false
 let playing = false
 let runToken = 0
@@ -95,7 +95,7 @@ function updateStats() {
 function clearBlocks() {
   for (const wrapper of blockElements.values()) wrapper.remove()
   blockElements.clear()
-  pendingChanges.clear()
+  pendingBlocks.clear()
 }
 
 function parseFull(text) {
@@ -104,8 +104,24 @@ function parseFull(text) {
   clearBlocks()
 }
 
-function collectChanges() {
-  for (const node of engine.changes) pendingChanges.add(node)
+function collectPatches() {
+  for (const patch of engine.patches) {
+    switch (patch.op) {
+      case 'appendText':
+      case 'replaceText':
+      case 'updateBlock':
+      case 'closeBlock':
+        pendingBlocks.add(patch.blockId)
+        break
+      case 'insertBlock':
+      case 'replaceBlock':
+        pendingBlocks.add(patch.node.id)
+        break
+      case 'removeBlock':
+        pendingBlocks.delete(patch.blockId)
+        break
+    }
+  }
 }
 
 function render() {
@@ -114,8 +130,8 @@ function render() {
   try {
     const list = mode === 'stream' ? engine.nodes : fullNodes
     const renderer = mode === 'stream' ? engine : fullRenderer
-    const dirty = pendingChanges
-    pendingChanges = new Set()
+    const dirty = pendingBlocks
+    pendingBlocks = new Set()
     if (list.length > 0) previewEl.querySelector('.placeholder')?.remove()
 
     const live = new Set()
@@ -130,11 +146,11 @@ function render() {
         blockElements.set(node.id, wrapper)
       }
       if (
-        dirty.has(node) ||
+        dirty.has(node.id) ||
         wrapper.dataset.version !== String(node.version) ||
         wrapper.dataset.rendered !== '1'
       ) {
-        wrapper.innerHTML = renderer.renderNode(node).join('')
+        wrapper.innerHTML = renderer.renderNode(node)
         wrapper.dataset.version = String(node.version)
         wrapper.dataset.rendered = '1'
         updated++
@@ -233,7 +249,7 @@ async function play() {
   for (const chunk of chunks) {
     if (!playing || token !== runToken) return
     engine.write(chunk)
-    collectChanges()
+    collectPatches()
     chunkCount++
     written += chunk.length
     scheduleRender()
@@ -243,7 +259,7 @@ async function play() {
   if (!playing || token !== runToken) return
 
   engine.end()
-  collectChanges()
+  collectPatches()
   render()
   progressBar.style.width = '100%'
   setStatus(`完成 · ${chunks.length} 个分片`)

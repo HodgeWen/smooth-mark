@@ -2,86 +2,25 @@
  * 面向 AI Chat 的极致流式渲染控制器（纯 demo 消费端，核心库零 DOM 耦合）。
  *
  * 能力：
- * 1. 活跃块零整块重建：codeBlock / mathBlock / 段落 / 标题尾部直接 Text.appendData / replaceData；
+ * 1. 活跃块零整块重建：直接回放 engine.patches，走 Text.appendData / replaceData，
  *    list / table / blockquote / container 按子块 id + version 局部复用 DOM。
- * 2. 已闭合块两级减负：
- *    - 第一级：.is-closed 启用 contain: layout style paint + content-visibility: auto，
- *      帧尾读阶段实测 offsetHeight，下帧写阶段回填 contain-intrinsic-size。
- *    - 第二级：基于 engine.nodes + 闭合块高度缓存的块级虚拟化，视口外已闭合块卸载 DOM
- *      只留顶部/底部占位垫片，滚回时走 engine.renderNode(node) 缓存还原，末尾活跃块锁定不卸载。
- * 3. 严格读写分离：writeFrame / finishFrame 只写 DOM；readMetrics 只读几何；commitScroll 只写 scrollTop。
+ * 2. 闭合块两级减负：content-visibility + contain-intrinsic-size；视口外闭合块卸载，
+ *    合成帧内连续新增块经 DocumentFragment 一次落盘，滚回时按节点缓存还原。
+ * 3. 智能贴底 + 方向感知 overscan + ResizeObserver 高度自愈，严格读写分离。
+ * 4. CSS Custom Highlight 零 <span> 代码高亮：仅闭合且挂载的代码块请求词法 Worker。
  */
 
 import { extractCodeLanguage, formatContainerLabel } from './renderer.js'
-
-const DEFAULT_OVERSCAN = 600
+import {
+  commitMountedOrder,
+  createResizeWatcher,
+  createScrollController,
+  estimateBlockHeight,
+  nowMs,
+} from './virtual-core.js'
 
 function normalizeText(value) {
   return value.indexOf('\n') === -1 ? value : value.replace(/\n/g, ' ')
-}
-
-/** 增量更新单个 Text 节点：优先 appendData，围栏占位换行前插入时 O(1) 探测 replaceData。 */
-function patchTextNode(textNode, prev, next) {
-  if (prev === next) return false
-  if (next.startsWith(prev)) {
-    textNode.appendData(next.slice(prev.length))
-    return true
-  }
-  const prevLen = prev.length
-  const nextLen = next.length
-  // 围栏代码块未闭合末行常带占位 '\n'，新增字符插在倒数第 1 个字符之前。
-  if (
-    prevLen > 0 &&
-    prev.charCodeAt(prevLen - 1) === 10 &&
-    nextLen > prevLen &&
-    next.startsWith(prev.slice(0, prevLen - 1))
-  ) {
-    textNode.replaceData(prevLen - 1, 1, next.slice(prevLen - 1))
-    return true
-  }
-  const limit = Math.min(prevLen, nextLen)
-  let prefix = 0
-  while (prefix < limit && prev.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++
-  textNode.replaceData(prefix, prevLen - prefix, next.slice(prefix))
-  return true
-}
-
-/** 估算尚未实测块的初始高度（px），用于首帧虚拟化与占位垫片。 */
-function estimateBlockHeight(node) {
-  switch (node.type) {
-    case 'heading':
-      return node.level === 1 ? 56 : node.level === 2 ? 46 : 38
-    case 'thematicBreak':
-      return 34
-    case 'codeBlock': {
-      let lines = 1
-      const val = node.value
-      for (let i = 0; i < val.length; i++) {
-        if (val.charCodeAt(i) === 10) lines++
-      }
-      return 48 + lines * 21
-    }
-    case 'mathBlock':
-      return 74
-    case 'table':
-      return 44 + node.children.length * 36
-    case 'list':
-      return 24 + node.children.length * 30
-    case 'container':
-      return 64 + node.children.length * 44
-    case 'blockquote':
-      return 36 + node.children.length * 36
-    default: {
-      const children = node.children
-      if (!children) return 44
-      let chars = 0
-      for (let i = 0; i < children.length; i++) {
-        const val = children[i].value
-        if (typeof val === 'string') chars += val.length
-      }
-      return Math.max(36, Math.ceil(chars / 48) * 24 + 18)
-    }
-  }
 }
 
 function createCodeElement(node) {
@@ -95,7 +34,7 @@ function createCodeElement(node) {
   pre.appendChild(code)
   return {
     root: pre,
-    handle: { kind: 'code', textNode, lastValue: node.value, language, label },
+    handle: { kind: 'code', textNode, language, label },
   }
 }
 
@@ -105,7 +44,7 @@ function createMathElement(node) {
   el.appendChild(textNode)
   return {
     root: el,
-    handle: { kind: 'math', textNode, lastValue: node.value },
+    handle: { kind: 'math', textNode },
   }
 }
 
@@ -131,7 +70,6 @@ function captureInlineHandle(el, node) {
     prefixIds,
     prefixVersions,
     lastTextId: last.id,
-    lastTextValue: normalizeText(last.value),
     lastDomText: domLast,
   }
 }
@@ -152,9 +90,7 @@ function tryPatchInlineHandle(handle, node) {
       return false
     }
   }
-  const nextValue = normalizeText(last.value)
-  patchTextNode(handle.lastDomText, handle.lastTextValue, nextValue)
-  handle.lastTextValue = nextValue
+  handle.lastDomText.data = normalizeText(last.value)
   return true
 }
 
@@ -177,47 +113,197 @@ function isContainerType(type) {
   return type === 'list' || type === 'table' || type === 'blockquote' || type === 'container'
 }
 
-export function createChatStreamRenderer({
-  engine,
-  mountEl,
-  scrollEl,
-  overscan = DEFAULT_OVERSCAN,
-}) {
+export function createChatStreamRenderer({ engine, mountEl, scrollEl, highlighter = null }) {
   const topSpacer = document.createElement('div')
   topSpacer.className = 'md-vspacer'
   const bottomSpacer = document.createElement('div')
   bottomSpacer.className = 'md-vspacer'
+  const midSpacer = document.createElement('div')
+  midSpacer.className = 'md-vspacer'
+
+  const scroll = createScrollController({ scrollEl })
 
   /** @type {Map<number, any>} */
   const records = new Map()
+  /** nodeId → DOM Text 句柄；appendText / replaceText 直接回放。 */
+  const textHandles = new Map()
   /** @type {any[]} */
   let pendingMeasure = []
   /** @type {any[]} */
   let pendingIntrinsic = []
-
-  const midSpacer = document.createElement('div')
-  midSpacer.className = 'md-vspacer'
-
-  let viewportTop = 0
-  let viewportHeight = 440
-  let lastScrollHeight = 0
+  let resizeObserved = new WeakMap()
+  let resizeRafId = 0
+  let resizeRafIsTimeout = false
+  let appliedTopPad = 0
+  let appliedMidPad = 0
+  let appliedBottomPad = 0
 
   let tailAppends = 0
   let partialPatches = 0
   let fullRebuilds = 0
   let mountedBlockCount = 0
+  let commitFrames = 0
+  let parseMs = 0
+
+  let codeHighlighter = highlighter ?? null
+  let unsubscribeHighlighter = null
+
+  const resizeWatcher = createResizeWatcher(handleResizeEntry)
+
+  function handleResizeEntry(target, height) {
+    const rec = resizeObserved.get(target)
+    if (!rec || rec.el !== target || !rec.closed) return
+    if (height <= 0) return
+    if (Math.abs(height - rec.height) <= 0.5) {
+      if (!rec.measured) {
+        rec.measured = true
+        rec.intrinsicApplied = false
+        queueIntrinsic(rec)
+        scheduleResizeSync()
+      }
+      return
+    }
+    rec.height = height
+    rec.measured = true
+    rec.intrinsicApplied = false
+    queueIntrinsic(rec)
+    scheduleResizeSync()
+  }
+
+  function scheduleResizeSync() {
+    if (resizeRafId) return
+    const run = () => {
+      resizeRafId = 0
+      applyPendingIntrinsic()
+      syncWindow()
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      resizeRafIsTimeout = false
+      resizeRafId = requestAnimationFrame(run)
+    } else {
+      resizeRafIsTimeout = true
+      resizeRafId = setTimeout(run, 16)
+    }
+  }
+
+  function cancelResizeSync() {
+    if (!resizeRafId) return
+    if (resizeRafIsTimeout) clearTimeout(resizeRafId)
+    else if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRafId)
+    resizeRafId = 0
+  }
+
+  function queueIntrinsic(rec) {
+    if (rec.intrinsicQueued) return
+    rec.intrinsicQueued = true
+    pendingIntrinsic.push(rec)
+  }
+
+  function applyPendingIntrinsic() {
+    if (pendingIntrinsic.length === 0) return
+    for (let i = 0; i < pendingIntrinsic.length; i++) {
+      const rec = pendingIntrinsic[i]
+      rec.intrinsicQueued = false
+      if (rec.el !== null && rec.closed && rec.measured && rec.el.parentNode === mountEl) {
+        rec.el.style.containIntrinsicSize = `auto ${rec.height}px`
+        rec.intrinsicApplied = true
+      }
+    }
+    pendingIntrinsic = []
+  }
+
+  function observeRec(rec) {
+    if (!resizeWatcher.supported || rec.el === null || !rec.closed) return
+    if (resizeObserved.get(rec.el) === rec) return
+    resizeObserved.set(rec.el, rec)
+    resizeWatcher.observe(rec.el)
+  }
+
+  function unobserveRec(rec) {
+    if (rec.el === null) return
+    if (resizeObserved.get(rec.el) === rec) {
+      resizeObserved.delete(rec.el)
+      resizeWatcher.unobserve(rec.el)
+    }
+  }
+
+  function markNeedsMeasure(rec) {
+    if (rec.measureQueued || rec.el === null || !rec.closed) return
+    rec.measureQueued = true
+    pendingMeasure.push(rec)
+  }
+
+  /** content-visibility 跳过离屏闭合块时用估算高度占位，避免滚动高度瞬间塌陷。 */
+  function applyClosedPlaceholder(rec) {
+    if (rec.el === null || !rec.closed || rec.intrinsicApplied) return
+    rec.el.style.containIntrinsicSize = `auto ${rec.height}px`
+    rec.intrinsicApplied = true
+  }
+
+  function resetRecHighlight(rec) {
+    if (!rec.highlightRequested) return
+    rec.highlightRequested = false
+    if (codeHighlighter) codeHighlighter.clearBlock(rec.id)
+  }
+
+  function requestHighlight(rec) {
+    if (!codeHighlighter || !codeHighlighter.isEnabled() || !codeHighlighter.supported) return
+    if (!rec.closed || rec.type !== 'codeBlock' || rec.el === null) return
+    if (rec.el.parentNode !== mountEl || rec.highlightRequested) return
+    const handle = rec.handle
+    if (!handle || handle.kind !== 'code' || !handle.textNode || handle.textNode.nodeType !== 3) {
+      return
+    }
+    rec.highlightRequested = true
+    codeHighlighter.highlightBlock(rec.id, handle.textNode, handle.language || '', rec.version)
+  }
+
+  function attachHighlighter(next) {
+    if (unsubscribeHighlighter !== null) {
+      unsubscribeHighlighter()
+      unsubscribeHighlighter = null
+    }
+    codeHighlighter = next ?? null
+    if (codeHighlighter && typeof codeHighlighter.subscribe === 'function') {
+      unsubscribeHighlighter = codeHighlighter.subscribe(() => {
+        for (const rec of records.values()) rec.highlightRequested = false
+        if (codeHighlighter && codeHighlighter.isEnabled()) {
+          for (const rec of records.values()) requestHighlight(rec)
+        }
+      })
+    }
+  }
+
+  function detachRecordElement(rec) {
+    unobserveRec(rec)
+    resetRecHighlight(rec)
+    if (rec.el !== null) {
+      rec.el.remove()
+      rec.el = null
+    }
+    rec.handle = null
+    rec.intrinsicApplied = false
+  }
 
   function reset() {
+    cancelResizeSync()
+    resizeWatcher.disconnect()
+    resizeObserved = new WeakMap()
     records.clear()
+    textHandles.clear()
     pendingMeasure = []
     pendingIntrinsic = []
-    viewportTop = 0
-    viewportHeight = 440
-    lastScrollHeight = 0
     tailAppends = 0
     partialPatches = 0
     fullRebuilds = 0
     mountedBlockCount = 0
+    commitFrames = 0
+    parseMs = 0
+    scroll.reset()
+    if (codeHighlighter) codeHighlighter.clearAll()
+    appliedTopPad = 0
+    appliedMidPad = 0
+    appliedBottomPad = 0
     topSpacer.style.height = '0px'
     midSpacer.style.height = '0px'
     bottomSpacer.style.height = '0px'
@@ -226,26 +312,87 @@ export function createChatStreamRenderer({
     mountEl.appendChild(bottomSpacer)
   }
 
+  /** 注册节点树中可直接局部写入的 DOM Text 句柄。 */
+  function registerTextHandlesDeep(node, el) {
+    if (!node || !el) return
+    switch (node.type) {
+      case 'codeBlock': {
+        const codeEl = el.firstElementChild
+        const textNode = codeEl && codeEl.firstChild
+        if (textNode && textNode.nodeType === 3) {
+          textHandles.set(node.id, { textNode, inline: false })
+        }
+        return
+      }
+      case 'mathBlock': {
+        const textNode = el.firstChild
+        if (textNode && textNode.nodeType === 3) {
+          textHandles.set(node.id, { textNode, inline: false })
+        }
+        return
+      }
+      case 'paragraph':
+      case 'heading':
+      case 'tableCell': {
+        const children = node.children
+        const last = children[children.length - 1]
+        if (last && last.type === 'text' && el.lastChild && el.lastChild.nodeType === 3) {
+          textHandles.set(last.id, { textNode: el.lastChild, inline: true })
+        }
+        return
+      }
+      case 'blockquote':
+      case 'container':
+      case 'list':
+      case 'listItem':
+      case 'table':
+      case 'tableRow': {
+        let domEl = el.firstElementChild
+        if (
+          node.type === 'listItem' &&
+          node.checked !== null &&
+          domEl &&
+          domEl.tagName === 'INPUT'
+        ) {
+          domEl = domEl.nextElementSibling
+        }
+        const children = node.children
+        for (let i = 0; i < children.length && domEl; i++) {
+          registerTextHandlesDeep(children[i], domEl)
+          domEl = domEl.nextElementSibling
+        }
+        return
+      }
+    }
+  }
+
   /** 把单个节点（含嵌套子块）渲染到给定容器元素，优先走零重建局部更新。 */
   function createNodeDom(node) {
     if (node.type === 'codeBlock') {
       const { root, handle } = createCodeElement(node)
+      registerTextHandlesDeep(node, root)
       return { el: root, handle }
     }
     if (node.type === 'mathBlock') {
       const { root, handle } = createMathElement(node)
+      registerTextHandlesDeep(node, root)
       return { el: root, handle }
     }
-    const html = engine.renderNode(node).join('')
+    const html = engine.renderNode(node)
     const temp = document.createElement('template')
     temp.innerHTML = html
     const first = temp.content.firstElementChild
     if (first && (node.type === 'paragraph' || node.type === 'heading')) {
-      return { el: first, handle: captureInlineHandle(first, node) }
+      const handle = captureInlineHandle(first, node)
+      registerTextHandlesDeep(node, first)
+      return { el: first, handle }
     }
     if (first && isContainerType(node.type)) {
-      return { el: first, handle: initContainerHandle(first, node) }
+      const handle = initContainerHandle(first, node)
+      registerTextHandlesDeep(node, first)
+      return { el: first, handle }
     }
+    if (first) registerTextHandlesDeep(node, first)
     const frag = document.createDocumentFragment()
     frag.appendChild(temp.content)
     return { el: first ?? null, frag, handle: null }
@@ -270,14 +417,13 @@ export function createChatStreamRenderer({
           childHandle = {
             kind: 'code',
             textNode: codeEl.firstChild,
-            lastValue: child.value,
             language,
             label,
           }
         }
       } else if (child.type === 'mathBlock') {
         if (domEl.firstChild && domEl.firstChild.nodeType === 3) {
-          childHandle = { kind: 'math', textNode: domEl.firstChild, lastValue: child.value }
+          childHandle = { kind: 'math', textNode: domEl.firstChild }
         }
       }
       childMap.set(child.id, {
@@ -363,13 +509,11 @@ export function createChatStreamRenderer({
     if (handle.kind === 'code' && node.type === 'codeBlock') {
       const { language, label } = extractCodeLanguage(node)
       if (handle.language !== language || handle.label !== label) return false
-      patchTextNode(handle.textNode, handle.lastValue, node.value)
-      handle.lastValue = node.value
+      handle.textNode.data = node.value
       return true
     }
     if (handle.kind === 'math' && node.type === 'mathBlock') {
-      patchTextNode(handle.textNode, handle.lastValue, node.value)
-      handle.lastValue = node.value
+      handle.textNode.data = node.value
       return true
     }
     if (handle.kind === 'inline' && (node.type === 'paragraph' || node.type === 'heading')) {
@@ -378,61 +522,73 @@ export function createChatStreamRenderer({
     return false
   }
 
-  function renderRecordFresh(rec, node) {
+  function renderRecordFresh(rec, node, preserveHeight = false) {
     const wrapper = rec.el
+    resetRecHighlight(rec)
+    if (!preserveHeight) {
+      rec.measured = false
+      rec.intrinsicApplied = false
+      rec.height = estimateBlockHeight(node)
+      wrapper.style.containIntrinsicSize = ''
+    }
     wrapper.textContent = ''
     rec.handle = null
     if (node.type === 'codeBlock') {
       const { root, handle } = createCodeElement(node)
       wrapper.appendChild(root)
       rec.handle = handle
+      registerTextHandlesDeep(node, root)
     } else if (node.type === 'mathBlock') {
       const { root, handle } = createMathElement(node)
       wrapper.appendChild(root)
       rec.handle = handle
+      registerTextHandlesDeep(node, root)
     } else {
-      wrapper.innerHTML = engine.renderNode(node).join('')
+      wrapper.innerHTML = engine.renderNode(node)
       const first = wrapper.firstElementChild
       if (first && (node.type === 'paragraph' || node.type === 'heading')) {
         rec.handle = captureInlineHandle(first, node)
       } else if (first && isContainerType(node.type)) {
         rec.handle = initContainerHandle(first, node)
       }
+      if (first) registerTextHandlesDeep(node, first)
     }
     rec.type = node.type
     rec.version = node.version
     rec.closed = node.closed
+    if (node.closed) applyClosedPlaceholder(rec)
+    if (!preserveHeight && rec.closed) markNeedsMeasure(rec)
     fullRebuilds++
   }
 
-  function updateRecordElement(rec, node, dirty) {
+  function updateRecordElement(rec, node) {
     if (rec.el === null) {
       const wrapper = document.createElement('div')
       wrapper.className = node.closed ? 'md-block is-closed' : 'md-block'
-      if (rec.measured && node.closed) {
-        wrapper.style.containIntrinsicSize = `auto ${rec.height}px`
-        rec.intrinsicApplied = true
-      } else {
-        rec.intrinsicApplied = false
-      }
+      rec.intrinsicApplied = false
       rec.el = wrapper
-      renderRecordFresh(rec, node)
-      if (node.closed && !rec.measured) pendingMeasure.push(rec)
+      renderRecordFresh(rec, node, true)
+      if (node.closed) applyClosedPlaceholder(rec)
+      if (node.closed && !rec.measured) markNeedsMeasure(rec)
       return
     }
 
-    const versionChanged = dirty.has(node) || rec.version !== node.version
     const typeChanged = rec.type !== node.type
+    const versionChanged = rec.version !== node.version
     const wasClosed = rec.closed
 
     if (typeChanged) {
       renderRecordFresh(rec, node)
     } else if (versionChanged) {
       if (tryPatchLeaf(rec.handle, node)) {
+        resetRecHighlight(rec)
         rec.version = node.version
+        if (!rec.measured) rec.height = estimateBlockHeight(node)
         tailAppends++
       } else if (isContainerType(node.type) && tryPatchContainer(rec.handle, node)) {
+        resetRecHighlight(rec)
         rec.version = node.version
+        if (!rec.measured) rec.height = estimateBlockHeight(node)
       } else {
         renderRecordFresh(rec, node)
       }
@@ -441,33 +597,213 @@ export function createChatStreamRenderer({
     if (node.closed && !wasClosed) {
       rec.closed = true
       rec.el.classList.add('is-closed')
-      if (!rec.measured) pendingMeasure.push(rec)
+      applyClosedPlaceholder(rec)
+      if (!rec.measured) markNeedsMeasure(rec)
     } else if (!node.closed && wasClosed) {
       rec.closed = false
       rec.measured = false
       rec.intrinsicApplied = false
+      unobserveRec(rec)
+      resetRecHighlight(rec)
       rec.el.classList.remove('is-closed')
       rec.el.style.containIntrinsicSize = ''
     }
   }
 
-  function applyPendingIntrinsic() {
-    if (pendingIntrinsic.length === 0) return
-    for (let i = 0; i < pendingIntrinsic.length; i++) {
-      const rec = pendingIntrinsic[i]
-      if (rec.el !== null && rec.closed && rec.measured) {
-        rec.el.style.containIntrinsicSize = `auto ${rec.height}px`
-        rec.intrinsicApplied = true
+  function createRecord(node) {
+    return {
+      id: node.id,
+      node,
+      type: node.type,
+      version: -1,
+      closed: false,
+      el: null,
+      handle: null,
+      height: estimateBlockHeight(node),
+      measured: false,
+      intrinsicApplied: false,
+      intrinsicQueued: false,
+      measureQueued: false,
+      highlightRequested: false,
+    }
+  }
+
+  function ensureRecord(node) {
+    let rec = records.get(node.id)
+    if (rec === undefined) {
+      rec = createRecord(node)
+      records.set(node.id, rec)
+    } else {
+      rec.node = node
+    }
+    return rec
+  }
+
+  function findTopNode(blockId) {
+    const list = engine.nodes
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === blockId) return list[i]
+    }
+    return undefined
+  }
+
+  function closeRecord(rec) {
+    if (!rec.closed) {
+      rec.closed = true
+      if (rec.el !== null) {
+        rec.el.classList.add('is-closed')
+        applyClosedPlaceholder(rec)
+        if (!rec.measured) markNeedsMeasure(rec)
+      }
+    } else if (rec.el !== null && !rec.el.classList.contains('is-closed')) {
+      rec.el.classList.add('is-closed')
+      applyClosedPlaceholder(rec)
+      if (!rec.measured) markNeedsMeasure(rec)
+    }
+  }
+
+  function syncRecordClosed(rec, node, wasClosed) {
+    if (node.closed && !wasClosed) {
+      rec.closed = true
+      if (rec.el !== null) {
+        rec.el.classList.add('is-closed')
+        applyClosedPlaceholder(rec)
+        if (!rec.measured) markNeedsMeasure(rec)
+      }
+    } else if (!node.closed && wasClosed) {
+      rec.closed = false
+      rec.measured = false
+      rec.intrinsicApplied = false
+      unobserveRec(rec)
+      resetRecHighlight(rec)
+      if (rec.el !== null) {
+        rec.el.classList.remove('is-closed')
+        rec.el.style.containIntrinsicSize = ''
+      }
+    } else {
+      rec.closed = node.closed
+    }
+  }
+
+  function applyBlockUpdatePatch(rec, node) {
+    rec.node = node
+    if (rec.el === null) {
+      rec.type = node.type
+      rec.version = node.version
+      rec.closed = node.closed
+      if (!rec.measured) rec.height = estimateBlockHeight(node)
+      return
+    }
+    const wasClosed = rec.closed
+    if (rec.type !== node.type) {
+      renderRecordFresh(rec, node)
+    } else if (tryPatchLeaf(rec.handle, node)) {
+      resetRecHighlight(rec)
+      rec.version = node.version
+      rec.type = node.type
+      if (!rec.measured) rec.height = estimateBlockHeight(node)
+      tailAppends++
+    } else if (isContainerType(node.type) && tryPatchContainer(rec.handle, node)) {
+      resetRecHighlight(rec)
+      rec.version = node.version
+      rec.type = node.type
+      if (!rec.measured) rec.height = estimateBlockHeight(node)
+    } else {
+      renderRecordFresh(rec, node)
+    }
+    syncRecordClosed(rec, node, wasClosed)
+  }
+
+  function applyTextPatch(patch) {
+    let rec = records.get(patch.blockId)
+    if (rec === undefined) {
+      const node = findTopNode(patch.blockId)
+      if (node === undefined) return
+      rec = ensureRecord(node)
+    }
+    const node = rec.node
+    const previousVersion = rec.version
+    if (rec.el !== null) {
+      const entry = textHandles.get(patch.nodeId)
+      if (entry !== undefined && rec.el.contains(entry.textNode)) {
+        resetRecHighlight(rec)
+        if (patch.op === 'appendText') {
+          entry.textNode.appendData(entry.inline ? normalizeText(patch.text) : patch.text)
+        } else {
+          entry.textNode.replaceData(
+            patch.offset,
+            patch.deleteCount,
+            entry.inline ? normalizeText(patch.text) : patch.text,
+          )
+        }
+        tailAppends++
+      } else {
+        renderRecordFresh(rec, node)
+        if (node.closed) markNeedsMeasure(rec)
       }
     }
-    pendingIntrinsic.length = 0
+    if (!rec.measured && previousVersion !== node.version) {
+      rec.height = estimateBlockHeight(node)
+    }
+    rec.version = node.version
+  }
+
+  /** 按发生顺序直接回放引擎结构化补丁，精准更新 records 与 DOM。 */
+  function replayPatches() {
+    const patches = engine.patches
+    for (let i = 0; i < patches.length; i++) {
+      const patch = patches[i]
+      switch (patch.op) {
+        case 'appendText':
+        case 'replaceText':
+          applyTextPatch(patch)
+          break
+        case 'insertBlock': {
+          const rec = ensureRecord(patch.node)
+          if (!rec.measured) rec.height = estimateBlockHeight(patch.node)
+          break
+        }
+        case 'removeBlock': {
+          const rec = records.get(patch.blockId)
+          if (rec !== undefined) {
+            detachRecordElement(rec)
+            records.delete(patch.blockId)
+          }
+          break
+        }
+        case 'replaceBlock': {
+          const old = records.get(patch.oldBlockId)
+          if (old !== undefined) {
+            detachRecordElement(old)
+            records.delete(patch.oldBlockId)
+          }
+          const rec = ensureRecord(patch.node)
+          if (!rec.measured) rec.height = estimateBlockHeight(patch.node)
+          break
+        }
+        case 'updateBlock': {
+          let rec = records.get(patch.blockId)
+          if (rec === undefined) rec = ensureRecord(patch.node)
+          applyBlockUpdatePatch(rec, patch.node)
+          break
+        }
+        case 'closeBlock': {
+          const rec = records.get(patch.blockId)
+          if (rec !== undefined) {
+            if (rec.node !== undefined) rec.version = rec.node.version
+            closeRecord(rec)
+          }
+          break
+        }
+      }
+    }
   }
 
   /**
    * 按缓存的视口区间同步 DOM 挂载与上下占位垫片高度。
    * 末尾块与所有未闭合活跃块始终锁定挂载，绝不卸载。
    */
-  function syncWindow(dirty) {
+  function syncWindow() {
     applyPendingIntrinsic()
 
     const list = engine.nodes
@@ -476,29 +812,18 @@ export function createChatStreamRenderer({
 
     // 第一遍：确保记录存在，更新未实测块估算高度，并计算前缀高度。
     let totalHeight = 0
-    const tops = Array.from({ length: count }, () => 0)
-    const recs = Array.from({ length: count }, () => null)
+    const tops = new Float64Array(count)
+    const recs = []
     for (let i = 0; i < count; i++) {
       const node = list[i]
       liveIds.add(node.id)
       let rec = records.get(node.id)
       if (rec === undefined) {
-        rec = {
-          id: node.id,
-          node,
-          type: node.type,
-          version: -1,
-          closed: false,
-          el: null,
-          handle: null,
-          height: estimateBlockHeight(node),
-          measured: false,
-          intrinsicApplied: false,
-        }
+        rec = createRecord(node)
         records.set(node.id, rec)
       } else {
         rec.node = node
-        if (!rec.measured && (dirty?.has(node) || rec.version !== node.version)) {
+        if (!rec.measured && rec.version !== node.version) {
           rec.height = estimateBlockHeight(node)
         }
       }
@@ -510,44 +835,27 @@ export function createChatStreamRenderer({
     // 移除已从 engine.nodes 中消失的记录。
     for (const [id, rec] of records) {
       if (liveIds.has(id)) continue
-      if (rec.el !== null) rec.el.remove()
+      detachRecordElement(rec)
       records.delete(id)
     }
 
-    const windowMin = Math.max(0, viewportTop - overscan)
-    const windowMax = viewportTop + viewportHeight + overscan
-
-    // 确定视口可见区间 [visStart, visEnd] 与必须锁定挂载的末尾/未闭合块。
-    let visStart = count
-    let visEnd = -1
+    const range = scroll.getWindowRange()
     const mountFlags = new Uint8Array(count)
+    let firstMounted = -1
+    let lastMounted = -1
     for (let i = 0; i < count; i++) {
       const rec = recs[i]
       const top = tops[i]
       const bottom = top + rec.height
-      const inView = bottom >= windowMin && top <= windowMax
+      const inView = bottom >= range.min && top <= range.max
       const pinned = !rec.node.closed || i === count - 1
-      if (inView) {
-        if (i < visStart) visStart = i
-        if (i > visEnd) visEnd = i
-      }
-      if (inView || pinned) mountFlags[i] = 1
-    }
-
-    // 把挂载块分为连续视口段 + 可选的固定尾部段，避免流式期间滚回顶部时被迫挂载全部中间块。
-    let topPad = 0
-    let midPad = 0
-    let bottomPad = 0
-    let firstMounted = -1
-    let lastMounted = -1
-    for (let i = 0; i < count; i++) {
-      if (mountFlags[i] === 1) {
+      if (inView || pinned) {
+        mountFlags[i] = 1
         if (firstMounted === -1) firstMounted = i
         lastMounted = i
       }
     }
 
-    // 找出第一段未挂载空洞（若存在，用 midSpacer 精确占位）。
     let gapStart = -1
     let gapEnd = -1
     if (firstMounted !== -1) {
@@ -560,118 +868,143 @@ export function createChatStreamRenderer({
           break
         }
       }
-      topPad = tops[firstMounted]
-      if (gapStart !== -1) {
-        midPad = tops[gapEnd] + recs[gapEnd].height - tops[gapStart]
-      }
-      bottomPad = Math.max(0, totalHeight - (tops[lastMounted] + recs[lastMounted].height))
     }
 
-    // 卸载窗口外且未锁定的已闭合块 DOM（保留 rec.height 缓存）。
-    let prevNode = topSpacer
-    let mounted = 0
-    if (mountEl.firstChild !== topSpacer) {
-      mountEl.insertBefore(topSpacer, mountEl.firstChild)
-    }
+    const topPad = firstMounted >= 0 ? tops[firstMounted] : 0
+    const midPad = gapStart !== -1 ? tops[gapEnd] + recs[gapEnd].height - tops[gapStart] : 0
+    const lastRec = lastMounted >= 0 ? recs[lastMounted] : null
+    const bottomPad =
+      lastRec !== null ? Math.max(0, totalHeight - (tops[lastMounted] + lastRec.height)) : 0
 
+    const mountedRecs = []
+    const desired = [topSpacer]
     let insertedMid = false
-    const emptyDirty = dirty ?? new Set()
     for (let i = 0; i < count; i++) {
       const rec = recs[i]
       if (mountFlags[i] === 1) {
         if (gapStart !== -1 && !insertedMid && i > gapEnd) {
-          if (prevNode.nextSibling !== midSpacer) {
-            mountEl.insertBefore(midSpacer, prevNode.nextSibling)
-          }
-          prevNode = midSpacer
+          desired.push(midSpacer)
           insertedMid = true
         }
-        updateRecordElement(rec, rec.node, emptyDirty)
-        const el = rec.el
-        if (prevNode.nextSibling !== el) {
-          mountEl.insertBefore(el, prevNode.nextSibling)
-        }
-        prevNode = el
-        mounted++
+        updateRecordElement(rec, rec.node)
+        desired.push(rec.el)
+        mountedRecs.push(rec)
       } else if (rec.el !== null) {
+        unobserveRec(rec)
+        resetRecHighlight(rec)
         rec.el.remove()
         rec.el = null
         rec.handle = null
         rec.intrinsicApplied = false
       }
     }
-
     if (!insertedMid && midSpacer.parentNode === mountEl) midSpacer.remove()
-    if (prevNode.nextSibling !== bottomSpacer) {
-      mountEl.insertBefore(bottomSpacer, prevNode.nextSibling)
+    desired.push(bottomSpacer)
+    // 先增高占位垫片、再增删节点、最后收缩垫片，避免中间态滚动高度变小触发浏览器钳制 scrollTop。
+    if (topPad > appliedTopPad) {
+      topSpacer.style.height = `${topPad}px`
+      appliedTopPad = topPad
     }
-    topSpacer.style.height = `${topPad}px`
-    midSpacer.style.height = `${midPad}px`
-    bottomSpacer.style.height = `${bottomPad}px`
-    mountedBlockCount = mounted
+    if (midPad > appliedMidPad) {
+      midSpacer.style.height = `${midPad}px`
+      appliedMidPad = midPad
+    }
+    if (bottomPad > appliedBottomPad) {
+      bottomSpacer.style.height = `${bottomPad}px`
+      appliedBottomPad = bottomPad
+    }
+    commitMountedOrder(mountEl, desired)
+    if (appliedTopPad !== topPad) {
+      topSpacer.style.height = `${topPad}px`
+      appliedTopPad = topPad
+    }
+    if (appliedMidPad !== midPad) {
+      midSpacer.style.height = `${midPad}px`
+      appliedMidPad = midPad
+    }
+    if (appliedBottomPad !== bottomPad) {
+      bottomSpacer.style.height = `${bottomPad}px`
+      appliedBottomPad = bottomPad
+    }
+    mountedBlockCount = mountedRecs.length
+
+    for (let i = 0; i < mountedRecs.length; i++) {
+      const rec = mountedRecs[i]
+      if (rec.closed) {
+        observeRec(rec)
+        requestHighlight(rec)
+      } else {
+        unobserveRec(rec)
+        resetRecHighlight(rec)
+      }
+    }
   }
 
-  /** Phase 1 写：同帧合批后的字符串一次写入 engine 并增量同步 DOM。 */
+  /** Phase 1 写：同帧合批后的字符串一次写入 engine 并回放补丁同步 DOM。 */
   function writeFrame(mergedChunk) {
-    const dirty = new Set()
     if (mergedChunk.length > 0) {
+      const parseStart = nowMs()
       engine.write(mergedChunk)
-      const changes = engine.changes
-      for (let i = 0; i < changes.length; i++) dirty.add(changes[i])
+      parseMs += nowMs() - parseStart
+      if (engine.patches.length > 0) {
+        replayPatches()
+        commitFrames++
+      }
     }
-    syncWindow(dirty)
+    syncWindow()
   }
 
-  /** Phase 1 写：结束流并刷新最终闭合状态。 */
+  /** Phase 1 写：结束流并回放最终闭合补丁。 */
   function finishFrame() {
+    const parseStart = nowMs()
     engine.end()
-    const dirty = new Set()
-    const changes = engine.changes
-    for (let i = 0; i < changes.length; i++) dirty.add(changes[i])
-    syncWindow(dirty)
+    parseMs += nowMs() - parseStart
+    if (engine.patches.length > 0) {
+      replayPatches()
+      commitFrames++
+    }
+    syncWindow()
   }
 
   /** Phase 2 读：统一读取视口尺寸与新闭合块 offsetHeight，不做任何 DOM 写操作。 */
   function readMetrics() {
-    viewportTop = scrollEl.scrollTop
-    viewportHeight = scrollEl.clientHeight || viewportHeight
-    lastScrollHeight = scrollEl.scrollHeight
-
+    scroll.readViewport()
     if (pendingMeasure.length === 0) return
     for (let i = 0; i < pendingMeasure.length; i++) {
       const rec = pendingMeasure[i]
+      rec.measureQueued = false
       if (rec.el === null) continue
-      const h = rec.el.offsetHeight
-      if (h > 0) {
-        if (!rec.measured || Math.abs(h - rec.height) > 0.5) {
-          rec.height = h
+      const height = rec.el.offsetHeight
+      if (height > 0) {
+        if (!rec.measured || Math.abs(height - rec.height) > 0.5) {
+          rec.height = height
           rec.measured = true
-          pendingIntrinsic.push(rec)
+          rec.intrinsicApplied = false
+          queueIntrinsic(rec)
         } else if (!rec.intrinsicApplied) {
-          pendingIntrinsic.push(rec)
+          queueIntrinsic(rec)
         }
       }
     }
-    pendingMeasure.length = 0
+    pendingMeasure = []
   }
 
-  /** Phase 3 贴底写：统一写 scrollTop 并同步 JS 缓存视口位置（供下帧卸载顶部闭合块）。 */
+  /** Phase 3 贴底写：仅当 stickyBottom 为真时自动跟底，用户回看时不抢滚动条。 */
   function commitScroll(autoScroll) {
-    if (autoScroll) {
-      scrollEl.scrollTop = lastScrollHeight
-      viewportTop = Math.max(0, lastScrollHeight - viewportHeight)
+    if (autoScroll && scroll.stickyBottom) {
+      scroll.stickToBottom()
     }
+    syncWindow()
   }
 
   /** 用户滚动或同步滚动时：先读视口，再还原滚回的闭合块。 */
   function onScroll() {
-    viewportTop = scrollEl.scrollTop
-    viewportHeight = scrollEl.clientHeight || viewportHeight
-    syncWindow(null)
+    scroll.onScroll()
+    syncWindow()
   }
 
   function getLastScrollHeight() {
-    return lastScrollHeight
+    return scroll.lastScrollHeight
   }
 
   function getFullHtml() {
@@ -686,8 +1019,32 @@ export function createChatStreamRenderer({
       mountedBlocks: mountedBlockCount,
       totalBlocks: engine.nodes.length,
       mountedElements: mountEl.querySelectorAll('*').length,
+      commitFrames,
+      parseMs,
+      stickyBottom: scroll.stickyBottom,
+      codeHighlight: codeHighlighter?.getStats?.() ?? null,
     }
   }
+
+  function setCodeHighlighter(next) {
+    attachHighlighter(next)
+    for (const rec of records.values()) {
+      rec.highlightRequested = false
+      requestHighlight(rec)
+    }
+  }
+
+  function destroy() {
+    cancelResizeSync()
+    resizeWatcher.disconnect()
+    for (const rec of records.values()) resetRecHighlight(rec)
+    if (unsubscribeHighlighter !== null) {
+      unsubscribeHighlighter()
+      unsubscribeHighlighter = null
+    }
+  }
+
+  attachHighlighter(codeHighlighter)
 
   return {
     reset,
@@ -699,5 +1056,7 @@ export function createChatStreamRenderer({
     getLastScrollHeight,
     getFullHtml,
     getStats,
+    setCodeHighlighter,
+    destroy,
   }
 }

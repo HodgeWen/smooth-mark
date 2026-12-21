@@ -215,7 +215,7 @@ const extensions = [gfm(), math(), html(), container()]
 const renderer = createMarkdownRenderer({ renderer: htmlRenderer })
 
 function renderSource(source) {
-  return renderer.render(parseMarkdown(source, { extensions })).join('')
+  return renderer.renderToString(parseMarkdown(source, { extensions }))
 }
 
 gallery.innerHTML = examples

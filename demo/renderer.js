@@ -63,72 +63,62 @@ function renderCell(cell, header, context) {
   const tag = header ? 'th' : 'td'
   const align =
     cell.align === 'center' || cell.align === 'right' ? ` class="align-${cell.align}"` : ''
-  return `<${tag}${align}>${context.render(cell.children).join('')}</${tag}>`
+  return `<${tag}${align}>${context.renderText(cell.children)}</${tag}>`
 }
 
 export const htmlRenderer = {
   text: (node) => {
     const value = node.value
-    return [value.indexOf('\n') === -1 ? escapeHtml(value) : escapeHtml(value).replace(/\n/g, ' ')]
+    return value.indexOf('\n') === -1 ? escapeHtml(value) : escapeHtml(value).replace(/\n/g, ' ')
   },
 
   paragraph: (node, context) => {
-    const content = context.render(node.children).join('')
+    const content = context.renderText(node.children)
     // 独立图片段落直接输出 figure，避免块级元素嵌在 <p> 里被浏览器纠正。
-    if (node.children.length === 1 && node.children[0].type === 'image') return [content]
-    return [`<p>${content}</p>`]
+    if (node.children.length === 1 && node.children[0].type === 'image') return content
+    return `<p>${content}</p>`
   },
 
-  heading: (node, context) => [
-    `<h${node.level}>${context.render(node.children).join('')}</h${node.level}>`,
-  ],
+  heading: (node, context) =>
+    `<h${node.level}>${context.renderText(node.children)}</h${node.level}>`,
 
-  emphasis: (node, context) => [`<em>${context.render(node.children).join('')}</em>`],
+  emphasis: (node, context) => `<em>${context.renderText(node.children)}</em>`,
 
-  strong: (node, context) => [`<strong>${context.render(node.children).join('')}</strong>`],
+  strong: (node, context) => `<strong>${context.renderText(node.children)}</strong>`,
 
-  strikethrough: (node, context) => [`<del>${context.render(node.children).join('')}</del>`],
+  strikethrough: (node, context) => `<del>${context.renderText(node.children)}</del>`,
 
-  codeSpan: (node) => [`<code>${escapeHtml(node.value)}</code>`],
+  codeSpan: (node) => `<code>${escapeHtml(node.value)}</code>`,
 
-  break: () => ['<br>'],
+  break: () => '<br>',
 
   link: (node, context) => {
     const title = node.title ? ` title="${escapeAttr(node.title)}"` : ''
-    return [
-      `<a href="${escapeAttr(node.destination)}"${title} target="_blank" rel="noreferrer">${context.render(node.children).join('')}</a>`,
-    ]
+    return `<a href="${escapeAttr(node.destination)}"${title} target="_blank" rel="noreferrer">${context.renderText(node.children)}</a>`
   },
 
   image: (node) => {
     const alt = plainText(node.children)
     const title = node.title ? ` title="${escapeAttr(node.title)}"` : ''
     const caption = alt ? `<figcaption>${escapeHtml(alt)}</figcaption>` : ''
-    return [
-      `<figure class="md-image"><img src="${escapeAttr(node.destination)}" alt="${escapeAttr(alt)}"${title} loading="lazy">${caption}</figure>`,
-    ]
+    return `<figure class="md-image"><img src="${escapeAttr(node.destination)}" alt="${escapeAttr(alt)}"${title} loading="lazy">${caption}</figure>`
   },
 
-  autolink: (node) => [
+  autolink: (node) =>
     `<a class="md-autolink" href="${escapeAttr(node.destination)}" target="_blank" rel="noreferrer">${escapeHtml(node.value)}</a>`,
-  ],
 
-  blockquote: (node, context) => [
-    `<blockquote>${context.render(node.children).join('')}</blockquote>`,
-  ],
+  blockquote: (node, context) => `<blockquote>${context.renderText(node.children)}</blockquote>`,
 
   container: (node, context) => {
     const label = formatContainerLabel(node)
-    return [
-      `<div class="container container--${escapeAttr(node.name)}" data-name="${escapeAttr(label)}">${context.render(node.children).join('')}</div>`,
-    ]
+    return `<div class="container container--${escapeAttr(node.name)}" data-name="${escapeAttr(label)}">${context.renderText(node.children)}</div>`
   },
 
   list: (node, context) => {
     const tag = node.ordered ? 'ol' : 'ul'
     const start = node.ordered && node.start !== 1 ? ` start="${node.start}"` : ''
     const tight = node.tight ? ' class="md-list--tight"' : ''
-    return [`<${tag}${start}${tight}>${context.render(node.children).join('')}</${tag}>`]
+    return `<${tag}${start}${tight}>${context.renderText(node.children)}</${tag}>`
   },
 
   listItem: (node, context) => {
@@ -136,35 +126,35 @@ export const htmlRenderer = {
       node.checked === null
         ? ''
         : `<input type="checkbox" disabled${node.checked ? ' checked' : ''}>`
-    return [`<li>${checkbox}${context.render(node.children).join('')}</li>`]
+    return `<li>${checkbox}${context.renderText(node.children)}</li>`
   },
 
   codeBlock: (node) => {
     const { language, label } = extractCodeLanguage(node)
     const langAttr = label ? ` data-lang="${escapeAttr(label)}"` : ''
     const codeClass = language ? ` class="language-${escapeAttr(language)}"` : ''
-    return [`<pre${langAttr}><code${codeClass}>${escapeHtml(node.value)}</code></pre>`]
+    return `<pre${langAttr}><code${codeClass}>${escapeHtml(node.value)}</code></pre>`
   },
 
-  htmlBlock: (node) => [node.value],
+  htmlBlock: (node) => node.value,
 
-  htmlInline: (node) => [node.value],
+  htmlInline: (node) => node.value,
 
-  mathBlock: (node) => [`<equation-block>${escapeHtml(node.value)}</equation-block>`],
+  mathBlock: (node) => `<equation-block>${escapeHtml(node.value)}</equation-block>`,
 
-  mathInline: (node) => [`<equation-inline>${escapeHtml(node.value)}</equation-inline>`],
+  mathInline: (node) => `<equation-inline>${escapeHtml(node.value)}</equation-inline>`,
 
-  thematicBreak: () => ['<hr>'],
+  thematicBreak: () => '<hr>',
 
-  table: (node, context) => [`<table>${context.render(node.children).join('')}</table>`],
+  table: (node, context) => `<table>${context.renderText(node.children)}</table>`,
 
   tableRow: (node, context) => {
     let cells = ''
     for (let i = 0; i < node.children.length; i++) {
       cells += renderCell(node.children[i], node.header, context)
     }
-    return [`<tr>${cells}</tr>`]
+    return `<tr>${cells}</tr>`
   },
 
-  tableCell: (node, context) => [renderCell(node, false, context)],
+  tableCell: (node, context) => renderCell(node, false, context),
 }
