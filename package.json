@@ -20,6 +20,7 @@
     "bench:competitors": "bun benchmarks/competitors.ts",
     "build": "vp pack",
     "check": "vp check",
+    "dev": "vp dev --open /demo/",
     "fmt": "vp fmt",
     "lint": "vp lint",
     "size": "vp pack && bun scripts/size.mjs",

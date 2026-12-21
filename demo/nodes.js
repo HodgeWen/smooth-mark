@@ -239,18 +239,3 @@ gallery.innerHTML = examples
   .join('')
 
 document.getElementById('node-count').textContent = `${examples.length} 组真实节点`
-
-document.addEventListener('click', async (event) => {
-  const button = event.target.closest('.md-copy')
-  if (!button) return
-  const code = button.closest('.md-code-block')?.querySelector('code')?.textContent ?? ''
-  try {
-    await navigator.clipboard.writeText(code)
-    button.textContent = '已复制'
-  } catch {
-    button.textContent = '复制失败'
-  }
-  setTimeout(() => {
-    button.textContent = '复制'
-  }, 1200)
-})

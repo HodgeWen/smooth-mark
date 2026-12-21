@@ -3,6 +3,7 @@ import { createBenchmarkDocument } from '../benchmarks/documents.ts'
 import { createSmothDomHandler, escapeHtml } from '../benchmarks/html-render.ts'
 import { formatDuration, formatSpeedup } from '../benchmarks/timing.ts'
 import { createMarkdownStream } from '../src/index.ts'
+import { initLiveArena } from './live-arena.js'
 
 const $ = (id) => document.getElementById(id)
 const sizeSelect = $('bench-size')
@@ -321,3 +322,4 @@ sizeSelect.addEventListener('change', () => {
 
 resetResults()
 runButton.disabled = false
+initLiveArena()

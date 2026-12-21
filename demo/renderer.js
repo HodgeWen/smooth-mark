@@ -1,72 +1,102 @@
 /**
- * Demo 渲染函数：把引擎节点树转成 HTML 字符串。
+ * Demo 轻量化渲染函数：把引擎节点树转成极简语义 HTML 字符串。
  *
  * 引擎本身不内置任何渲染实现；这套 Renderer<string> 只存在于 demo 中，
- * 用来展示消费端可以怎样接管渲染。所有 `md-*` 类名都只服务于演示样式。
+ * 去掉调试属性与冗余包装层，压低 HTML 体积与实时 DOM 节点数。
  */
 
-const HTML_ESCAPES = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
+/** 无正则快路径 HTML 转义：无特殊字符时直接返回原字符串。 */
+export function escapeHtml(value) {
+  const text = String(value)
+  const length = text.length
+  let out = ''
+  let last = 0
+  for (let i = 0; i < length; i++) {
+    const code = text.charCodeAt(i)
+    let entity = ''
+    if (code === 38) entity = '&amp;'
+    else if (code === 60) entity = '&lt;'
+    else if (code === 62) entity = '&gt;'
+    else if (code === 34) entity = '&quot;'
+    else if (code === 39) entity = '&#39;'
+    else continue
+    if (last < i) out += text.slice(last, i)
+    out += entity
+    last = i + 1
+  }
+  if (last === 0) return text
+  return last < length ? out + text.slice(last) : out
 }
 
-export const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => HTML_ESCAPES[char])
 const escapeAttr = escapeHtml
 
 function plainText(nodes) {
-  const pieces = []
-  for (const node of nodes) {
-    if (typeof node.value === 'string') pieces.push(node.value)
-    if (node.children) pieces.push(plainText(node.children))
+  let out = ''
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]
+    if (typeof node.value === 'string') out += node.value
+    if (node.children) out += plainText(node.children)
   }
-  return pieces.join('')
+  return out
 }
 
-/** 把节点身份带到 DOM 上，方便在开发者工具里对照解析树。 */
-const nodeAttrs = (node) =>
-  `data-node="${node.type}" data-node-id="${node.id}" data-closed="${node.closed}"`
+export function extractCodeLanguage(node) {
+  const trimmed = node.info.trim()
+  if (trimmed === '') return { language: '', label: node.fenced ? 'text' : 'indented' }
+  const space = trimmed.search(/\s/)
+  const language = space === -1 ? trimmed : trimmed.slice(0, space)
+  return { language, label: language }
+}
 
-const copyButton = '<button class="md-copy" type="button" title="复制代码">复制</button>'
+export function formatContainerLabel(node) {
+  let label = node.title ? `${node.name} · ${node.title}` : node.name
+  const entries = Object.entries(node.params)
+  if (entries.length > 0) {
+    for (let i = 0; i < entries.length; i++) {
+      label += ` ${entries[i][0]}=${entries[i][1]}`
+    }
+  }
+  return label
+}
+
+function renderCell(cell, header, context) {
+  const tag = header ? 'th' : 'td'
+  const align =
+    cell.align === 'center' || cell.align === 'right' ? ` class="align-${cell.align}"` : ''
+  return `<${tag}${align}>${context.render(cell.children).join('')}</${tag}>`
+}
 
 export const htmlRenderer = {
-  text: (node) => [escapeHtml(node.value).replace(/\n/g, ' ')],
+  text: (node) => {
+    const value = node.value
+    return [value.indexOf('\n') === -1 ? escapeHtml(value) : escapeHtml(value).replace(/\n/g, ' ')]
+  },
 
   paragraph: (node, context) => {
     const content = context.render(node.children).join('')
     // 独立图片段落直接输出 figure，避免块级元素嵌在 <p> 里被浏览器纠正。
     if (node.children.length === 1 && node.children[0].type === 'image') return [content]
-    return [`<p class="md-p" ${nodeAttrs(node)}>${content}</p>`]
+    return [`<p>${content}</p>`]
   },
 
   heading: (node, context) => [
-    `<h${node.level} class="md-h md-h${node.level}" ${nodeAttrs(node)}>${context.render(node.children).join('')}</h${node.level}>`,
+    `<h${node.level}>${context.render(node.children).join('')}</h${node.level}>`,
   ],
 
-  emphasis: (node, context) => [
-    `<em class="md-em" ${nodeAttrs(node)}>${context.render(node.children).join('')}</em>`,
-  ],
+  emphasis: (node, context) => [`<em>${context.render(node.children).join('')}</em>`],
 
-  strong: (node, context) => [
-    `<strong class="md-strong" ${nodeAttrs(node)}>${context.render(node.children).join('')}</strong>`,
-  ],
+  strong: (node, context) => [`<strong>${context.render(node.children).join('')}</strong>`],
 
-  strikethrough: (node, context) => [
-    `<del class="md-del" ${nodeAttrs(node)}>${context.render(node.children).join('')}</del>`,
-  ],
+  strikethrough: (node, context) => [`<del>${context.render(node.children).join('')}</del>`],
 
-  codeSpan: (node) => [
-    `<code class="md-code-inline" ${nodeAttrs(node)}>${escapeHtml(node.value)}</code>`,
-  ],
+  codeSpan: (node) => [`<code>${escapeHtml(node.value)}</code>`],
 
-  break: (node) => [`<br class="md-break" ${nodeAttrs(node)}>`],
+  break: () => ['<br>'],
 
   link: (node, context) => {
     const title = node.title ? ` title="${escapeAttr(node.title)}"` : ''
     return [
-      `<a class="md-link" href="${escapeAttr(node.destination)}"${title} ${nodeAttrs(node)} target="_blank" rel="noreferrer">${context.render(node.children).join('')}</a>`,
+      `<a href="${escapeAttr(node.destination)}"${title} target="_blank" rel="noreferrer">${context.render(node.children).join('')}</a>`,
     ]
   },
 
@@ -75,91 +105,66 @@ export const htmlRenderer = {
     const title = node.title ? ` title="${escapeAttr(node.title)}"` : ''
     const caption = alt ? `<figcaption>${escapeHtml(alt)}</figcaption>` : ''
     return [
-      `<figure class="md-image" ${nodeAttrs(node)}><img src="${escapeAttr(node.destination)}" alt="${escapeAttr(alt)}"${title} loading="lazy">${caption}</figure>`,
+      `<figure class="md-image"><img src="${escapeAttr(node.destination)}" alt="${escapeAttr(alt)}"${title} loading="lazy">${caption}</figure>`,
     ]
   },
 
   autolink: (node) => [
-    `<a class="md-link md-autolink" href="${escapeAttr(node.destination)}" ${nodeAttrs(node)} target="_blank" rel="noreferrer">${escapeHtml(node.value)}</a>`,
+    `<a class="md-autolink" href="${escapeAttr(node.destination)}" target="_blank" rel="noreferrer">${escapeHtml(node.value)}</a>`,
   ],
 
   blockquote: (node, context) => [
-    `<blockquote class="md-quote" ${nodeAttrs(node)}>${context.render(node.children).join('')}</blockquote>`,
+    `<blockquote>${context.render(node.children).join('')}</blockquote>`,
   ],
 
   container: (node, context) => {
-    const params = Object.entries(node.params)
-      .map(([key, value]) => `<em>${escapeHtml(key)}=${escapeHtml(value)}</em>`)
-      .join('')
+    const label = formatContainerLabel(node)
     return [
-      `<section class="md-container md-container--${escapeAttr(node.name)}" ${nodeAttrs(node)}>
-        <header class="md-container-head">
-          <span class="md-container-dot"></span>
-          <span class="md-container-name">${escapeHtml(node.name)}</span>
-          ${params}
-        </header>
-        <div class="md-container-body">${context.render(node.children).join('')}</div>
-      </section>`,
+      `<div class="container container--${escapeAttr(node.name)}" data-name="${escapeAttr(label)}">${context.render(node.children).join('')}</div>`,
     ]
   },
 
   list: (node, context) => {
     const tag = node.ordered ? 'ol' : 'ul'
     const start = node.ordered && node.start !== 1 ? ` start="${node.start}"` : ''
-    const tight = node.tight ? ' md-list--tight' : ''
-    return [
-      `<${tag}${start} class="md-list md-list--${node.ordered ? 'ordered' : 'unordered'}${tight}" ${nodeAttrs(node)}>${context.render(node.children).join('')}</${tag}>`,
-    ]
+    const tight = node.tight ? ' class="md-list--tight"' : ''
+    return [`<${tag}${start}${tight}>${context.render(node.children).join('')}</${tag}>`]
   },
 
   listItem: (node, context) => {
-    const task = node.checked === null ? '' : ' md-li--task'
     const checkbox =
       node.checked === null
         ? ''
-        : `<input class="md-check" type="checkbox" disabled${node.checked ? ' checked' : ''}>`
-    return [
-      `<li class="md-li${task}" ${nodeAttrs(node)}>${checkbox}${context.render(node.children).join('')}</li>`,
-    ]
+        : `<input type="checkbox" disabled${node.checked ? ' checked' : ''}>`
+    return [`<li>${checkbox}${context.render(node.children).join('')}</li>`]
   },
 
   codeBlock: (node) => {
-    const language = node.info.trim().split(/\s+/)[0]
-    const label = language || (node.fenced ? 'text' : 'indented')
-    return [
-      `<figure class="md-code-block" ${nodeAttrs(node)}>
-        <figcaption><span class="md-code-lang">${escapeHtml(label)}</span>${copyButton}</figcaption>
-        <pre><code${language ? ` class="language-${escapeAttr(language)}"` : ''}>${escapeHtml(node.value)}</code></pre>
-      </figure>`,
-    ]
+    const { language, label } = extractCodeLanguage(node)
+    const langAttr = label ? ` data-lang="${escapeAttr(label)}"` : ''
+    const codeClass = language ? ` class="language-${escapeAttr(language)}"` : ''
+    return [`<pre${langAttr}><code${codeClass}>${escapeHtml(node.value)}</code></pre>`]
   },
 
-  htmlBlock: (node) => [`<div class="md-html-block" ${nodeAttrs(node)}>${node.value}</div>`],
+  htmlBlock: (node) => [node.value],
 
   htmlInline: (node) => [node.value],
 
-  mathBlock: (node) => [
-    `<figure class="md-math-block" ${nodeAttrs(node)}>
-      <figcaption><span>LaTeX</span><i>block</i></figcaption>
-      <div class="md-math-body">${escapeHtml(node.value)}</div>
-    </figure>`,
-  ],
+  mathBlock: (node) => [`<equation-block>${escapeHtml(node.value)}</equation-block>`],
 
-  mathInline: (node) => [
-    `<span class="md-math-inline" ${nodeAttrs(node)}>${escapeHtml(node.value)}</span>`,
-  ],
+  mathInline: (node) => [`<equation-inline>${escapeHtml(node.value)}</equation-inline>`],
 
-  thematicBreak: (node) => [`<hr class="md-hr" ${nodeAttrs(node)}>`],
+  thematicBreak: () => ['<hr>'],
 
-  table: (node, context) => [
-    `<div class="md-table-wrap" ${nodeAttrs(node)}><table class="md-table">${context.render(node.children).join('')}</table></div>`,
-  ],
+  table: (node, context) => [`<table>${context.render(node.children).join('')}</table>`],
 
-  tableRow: (node, context) => [
-    `<tr class="${node.header ? 'md-tr md-tr--header' : 'md-tr'}" ${nodeAttrs(node)}>${context.render(node.children).join('')}</tr>`,
-  ],
+  tableRow: (node, context) => {
+    let cells = ''
+    for (let i = 0; i < node.children.length; i++) {
+      cells += renderCell(node.children[i], node.header, context)
+    }
+    return [`<tr>${cells}</tr>`]
+  },
 
-  tableCell: (node, context) => [
-    `<td class="md-td${node.align ? ` align-${node.align}` : ''}" ${nodeAttrs(node)}>${context.render(node.children).join('')}</td>`,
-  ],
+  tableCell: (node, context) => [renderCell(node, false, context)],
 }

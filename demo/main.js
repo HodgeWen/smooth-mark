@@ -300,21 +300,6 @@ policySelect.addEventListener('change', () => {
   setStatus(`策略：${policySelect.value}`)
 })
 
-document.addEventListener('click', async (event) => {
-  const button = event.target.closest('.md-copy')
-  if (!button) return
-  const code = button.closest('.md-code-block')?.querySelector('code')?.textContent ?? ''
-  try {
-    await navigator.clipboard.writeText(code)
-    button.textContent = '已复制'
-  } catch {
-    button.textContent = '复制失败'
-  }
-  setTimeout(() => {
-    button.textContent = '复制'
-  }, 1200)
-})
-
 parseFull(sourceEl.value)
 render()
 setStatus('parseMarkdown()')
