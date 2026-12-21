@@ -9,6 +9,8 @@ declare const Bun: {
   readonly version: string
   readonly argv: string[]
   readonly cwd: string
+  /** 休眠指定毫秒数，用于任务间 CPU 冷却。 */
+  sleep(ms: number): Promise<void>
   /** 写入文本或字节流，返回写入字节数。 */
   write(path: string, data: string | Uint8Array): Promise<number>
   file(path: string): { text(): Promise<string> }

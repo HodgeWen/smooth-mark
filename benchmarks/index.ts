@@ -1,346 +1,503 @@
-import * as commonmark from 'commonmark'
-import * as smd from 'streaming-markdown'
-import {
-  container,
-  createMarkdownEngine,
-  createMarkdownStream,
-  gfm,
-  html,
-  math,
-  parseMarkdown,
-  type MarkdownStreamHandler,
-} from '../src/index'
-import { createBenchmarkDocument, type BenchmarkDocument } from './documents'
-import { runFreezeBenchmark } from './freeze'
-import { createSmdHtmlRenderer, createSmothHtmlHandler, renderBlocksToHtml } from './html-render'
-import { formatDuration, formatSpeedup, median, now } from './timing'
+/**
+ * smoth-mark 统一性能基准（单库独立子进程顺序执行 + 任务间冷却）。
+ *
+ * 用法：
+ *   bun benchmarks/index.ts [--only=oneshot,stream,reparse,long-block,freeze,render]
+ *                           [--sizes=10,50] [--cooldown=120]
+ */
+import * as os from 'node:os'
+import { freezeScenarios, longBlockScenarios } from './documents'
+import type { BenchCase, FreezeOutput, RenderCacheOutput, TimingOutput } from './runner'
+import { formatDuration, formatSpeedup } from './timing'
 
-interface BenchTask {
-  readonly run: () => void
-  readonly iterations?: number
+type TrackName = 'oneshot' | 'stream' | 'reparse' | 'long-block' | 'freeze' | 'render'
+
+const ALL_TRACKS: readonly TrackName[] = [
+  'oneshot',
+  'stream',
+  'reparse',
+  'long-block',
+  'freeze',
+  'render',
+]
+const CHUNK_SIZES = [4, 8, 16] as const
+const SMD_SUPPORTED_LONG_BLOCKS = new Set(['长围栏代码块', '长平铺列表', '长自然段落'])
+
+interface CliOptions {
+  readonly tracks: Set<TrackName>
+  readonly sizesKb: readonly number[]
+  readonly cooldownMs: number
 }
 
-interface SteadyOptions {
-  readonly minWarmMs: number
-  readonly maxWarmMs: number
-  readonly minWarmRuns: number
-  readonly rounds: number
-  readonly windowSize?: number
-  readonly tolerance?: number
-}
+function parseCli(): CliOptions {
+  let tracks = new Set<TrackName>(ALL_TRACKS)
+  let sizesKb: number[] = [10, 50]
+  let cooldownMs = 120
 
-const extensions = [gfm(), math(), html(), container()]
-const commonmarkParser = new commonmark.Parser()
-const commonmarkRenderer = new commonmark.HtmlRenderer()
-const smothNoop: MarkdownStreamHandler = { open() {}, close() {}, text() {}, attr() {} }
-const smdNoop: smd.Renderer<undefined> = {
-  data: undefined,
-  add_token() {},
-  end_token() {},
-  add_text() {},
-  set_attr() {},
-}
-const smothHtmlHandler = createSmothHtmlHandler()
-const smdHtmlRenderer = createSmdHtmlRenderer()
-
-const documents = [createBenchmarkDocument(10 * 1024), createBenchmarkDocument(50 * 1024)]
-const chunkSizes = [4, 8, 16] as const
-
-const oneShotSteady: SteadyOptions = {
-  minWarmMs: 200,
-  maxWarmMs: 2000,
-  minWarmRuns: 20,
-  rounds: 25,
-}
-
-const streamSteady: SteadyOptions = {
-  minWarmMs: 120,
-  maxWarmMs: 2000,
-  minWarmRuns: 15,
-  rounds: 21,
-}
-
-let blackhole = 0
-
-/** 自适应预热至稳态后交替轮转多轮采样，对齐 compare.ts 的 FTL 稳态口径。 */
-function measureAlternatingSteady(tasks: readonly BenchTask[], options: SteadyOptions): number[] {
-  const windowSize = options.windowSize ?? 10
-  const tolerance = options.tolerance ?? 0.05
-  const count = tasks.length
-
-  for (const task of tasks) {
-    const iterations = task.iterations ?? 1
-    const history: number[] = []
-    const warmStart = now()
-    while (true) {
-      const iterStart = now()
-      task.run()
-      history.push((now() - iterStart) / iterations)
-      const elapsed = now() - warmStart
-      if (elapsed >= options.maxWarmMs) break
-      if (
-        elapsed >= options.minWarmMs &&
-        history.length >= Math.max(windowSize * 2, options.minWarmRuns)
-      ) {
-        const recent = median(history.slice(-windowSize))
-        const older = median(history.slice(-windowSize * 2, -windowSize))
-        if (older > 0 && Math.abs(recent - older) / older < tolerance) break
+  for (const arg of Bun.argv.slice(2)) {
+    if (arg === '--help' || arg === '-h') {
+      console.log(
+        [
+          '用法：bun benchmarks/index.ts [选项]',
+          '  --only=<list>      赛道筛选：oneshot,stream,reparse,long-block,freeze,render',
+          '  --sizes=<list>     文档规模（KB），默认 10,50',
+          '  --cooldown=<ms>    子进程间冷却时间（ms），默认 120',
+        ].join('\n'),
+      )
+      return { tracks: new Set(), sizesKb: [], cooldownMs }
+    }
+    if (arg.startsWith('--only=')) {
+      const names = arg
+        .slice('--only='.length)
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean) as TrackName[]
+      for (const name of names) {
+        if (!ALL_TRACKS.includes(name)) {
+          throw new Error(`未知赛道：${name}（可选：${ALL_TRACKS.join(', ')}）`)
+        }
       }
+      tracks = new Set(names)
+    } else if (arg.startsWith('--sizes=')) {
+      sizesKb = arg
+        .slice('--sizes='.length)
+        .split(',')
+        .map((item) => Number(item.trim()))
+        .filter((value) => Number.isFinite(value) && value > 0)
+      if (sizesKb.length === 0) throw new Error('--sizes 至少需要一个正整数')
+    } else if (arg.startsWith('--cooldown=')) {
+      const value = Number(arg.slice('--cooldown='.length))
+      if (!Number.isFinite(value) || value < 0) throw new Error('--cooldown 须为非负数字')
+      cooldownMs = value
+    } else {
+      throw new Error(`未知参数：${arg}`)
     }
   }
+  return { tracks, sizesKb, cooldownMs }
+}
 
-  const samples: number[][] = Array.from({ length: count }, () => [])
-  for (let round = 0; round < options.rounds; round++) {
-    for (let offset = 0; offset < count; offset++) {
-      const index = (round + offset) % count
-      const task = tasks[index]!
-      const start = now()
-      task.run()
-      samples[index]!.push((now() - start) / (task.iterations ?? 1))
-    }
+let ranSubprocess = false
+
+/** 在干净的独立 Bun 子进程中顺序执行单个任务，执行前留足冷却时间。 */
+async function runIsolated<T>(spec: BenchCase, cooldownMs: number): Promise<T> {
+  if (ranSubprocess && cooldownMs > 0) {
+    await Bun.sleep(cooldownMs)
   }
-  return samples.map((series) => median(series))
-}
-
-function measureReparseStreaming(
-  source: string,
-  chunkSize: number,
-  parse: (source: string) => void,
-): number {
-  const start = now()
-  for (let offset = 0; offset < source.length; offset += chunkSize) {
-    parse(source.slice(0, offset + chunkSize))
-  }
-  return now() - start
-}
-
-function reportDocument(document: BenchmarkDocument): {
-  oneShotPass: boolean
-  streamPass: boolean
-  reparsePass: boolean
-} {
-  const text = document.text
-  const batch = document.bytes > 20 * 1024 ? 4 : 12
-  console.log(`\n## ${document.label}（${document.sections} 小节 / ${document.bytes} 字节）`)
-
-  const [smothCore, cmCore] = measureAlternatingSteady(
-    [
-      {
-        iterations: batch,
-        run() {
-          for (let i = 0; i < batch; i++) {
-            blackhole += parseMarkdown(text, { extensions }).length
-          }
-        },
-      },
-      {
-        iterations: batch,
-        run() {
-          for (let i = 0; i < batch; i++) {
-            blackhole += commonmarkParser.parse(text).firstChild ? 1 : 0
-          }
-        },
-      },
-    ],
-    oneShotSteady,
-  ) as [number, number]
-
-  const [smothHtml, cmHtml] = measureAlternatingSteady(
-    [
-      {
-        iterations: batch,
-        run() {
-          for (let i = 0; i < batch; i++) {
-            blackhole += renderBlocksToHtml(parseMarkdown(text, { extensions })).length
-          }
-        },
-      },
-      {
-        iterations: batch,
-        run() {
-          for (let i = 0; i < batch; i++) {
-            blackhole += commonmarkRenderer.render(commonmarkParser.parse(text)).length
-          }
-        },
-      },
-    ],
-    oneShotSteady,
-  ) as [number, number]
-
-  const oneShotPass = smothCore < cmCore && smothHtml < cmHtml
-  console.log(`全量解析（稳态批内 ${batch} 次均摊，vs commonmark）：`)
-  console.log(
-    `  纯核心解析   smoth-mark ${formatDuration(smothCore).padStart(10)}` +
-      ` vs commonmark ${formatDuration(cmCore).padStart(10)}（${formatSpeedup(cmCore, smothCore)}）` +
-      ` ${smothCore < cmCore ? 'PASS' : 'FAIL'}`,
-  )
-  console.log(
-    `  HTML 端到端  smoth-mark ${formatDuration(smothHtml).padStart(10)}` +
-      ` vs commonmark ${formatDuration(cmHtml).padStart(10)}（${formatSpeedup(cmHtml, smothHtml)}）` +
-      ` ${smothHtml < cmHtml ? 'PASS' : 'FAIL'}`,
-  )
-
-  console.log('分片流式（自适应稳态中位数，vs streaming-markdown）：')
-  let streamPass = true
-  let reparsePass = true
-  for (const chunkSize of chunkSizes) {
-    const chunks = Math.ceil(text.length / chunkSize)
-    const [smothPure, smdPure, engineMs] = measureAlternatingSteady(
-      [
-        {
-          run() {
-            const stream = createMarkdownStream(smothNoop)
-            for (let offset = 0; offset < text.length; offset += chunkSize) {
-              stream.write(text.slice(offset, offset + chunkSize))
-            }
-            stream.end()
-          },
-        },
-        {
-          run() {
-            const parser = smd.parser(smdNoop)
-            for (let offset = 0; offset < text.length; offset += chunkSize) {
-              smd.parser_write(parser, text.slice(offset, offset + chunkSize))
-            }
-            smd.parser_end(parser)
-          },
-        },
-        {
-          run() {
-            const engine = createMarkdownEngine({ extensions })
-            for (let offset = 0; offset < text.length; offset += chunkSize) {
-              engine.write(text.slice(offset, offset + chunkSize))
-            }
-            engine.end()
-            blackhole += engine.nodes.length
-          },
-        },
-      ],
-      streamSteady,
-    ) as [number, number, number]
-
-    const [smothStreamHtml, smdStreamHtml] = measureAlternatingSteady(
-      [
-        {
-          run() {
-            smothHtmlHandler.reset()
-            const stream = createMarkdownStream(smothHtmlHandler)
-            for (let offset = 0; offset < text.length; offset += chunkSize) {
-              stream.write(text.slice(offset, offset + chunkSize))
-            }
-            stream.end()
-            blackhole += smothHtmlHandler.getHtml().length
-          },
-        },
-        {
-          run() {
-            smdHtmlRenderer.reset()
-            const parser = smd.parser(smdHtmlRenderer)
-            for (let offset = 0; offset < text.length; offset += chunkSize) {
-              smd.parser_write(parser, text.slice(offset, offset + chunkSize))
-            }
-            smd.parser_end(parser)
-            blackhole += smdHtmlRenderer.getHtml().length
-          },
-        },
-      ],
-      streamSteady,
-    ) as [number, number]
-
-    const cmReparse = measureReparseStreaming(text, chunkSize, (source) => {
-      blackhole += commonmarkParser.parse(source).firstChild ? 1 : 0
-    })
-
-    const pureOk = smothPure < smdPure
-    const htmlOk = smothStreamHtml < smdStreamHtml
-    const reparseOk = cmReparse / engineMs >= 10
-    streamPass = streamPass && pureOk && htmlOk
-    reparsePass = reparsePass && reparseOk
-
-    console.log(
-      `  ${`${chunkSize} 字符`.padEnd(7)}（${String(chunks).padStart(5)} 片）` +
-        ` 纯流 ${formatDuration(smothPure)} vs smd ${formatDuration(smdPure)}（${formatSpeedup(smdPure, smothPure)} ${pureOk ? 'PASS' : 'FAIL'}）` +
-        `；HTML ${formatDuration(smothStreamHtml)} vs smd ${formatDuration(smdStreamHtml)}（${formatSpeedup(smdStreamHtml, smothStreamHtml)} ${htmlOk ? 'PASS' : 'FAIL'}）`,
-    )
-    console.log(
-      `          engine ${formatDuration(engineMs)} vs commonmark 逐片重解析 ${formatDuration(cmReparse)}` +
-        `（${formatSpeedup(cmReparse, engineMs)} ${reparseOk ? 'PASS' : 'FAIL'}）`,
-    )
-  }
-
-  return { oneShotPass, streamPass, reparsePass }
-}
-
-interface RenderResult {
-  readonly callsPerWrite: number
-  readonly p50: number
-}
-
-/** 验证渲染缓存：写入活跃尾部时，已闭合文档不应产生额外的渲染函数调用。 */
-function measureRender(bytes: number): RenderResult {
-  const document = createBenchmarkDocument(bytes)
-  let calls = 0
-  const engine = createMarkdownEngine({
-    extensions,
-    renderer: {
-      text: (node) => {
-        calls++
-        return [node.value]
-      },
-    },
+  ranSubprocess = true
+  const result = Bun.spawnSync(['bun', 'benchmarks/runner.ts', JSON.stringify(spec)], {
+    cwd: Bun.cwd,
   })
-  engine.write(document.text)
-  engine.end()
-  engine.render()
-
-  const before = calls
-  const samples: number[] = []
-  for (let index = 0; index < 200; index++) {
-    const start = now()
-    engine.write('x')
-    for (const node of engine.changes) engine.renderNode(node)
-    samples.push(now() - start)
+  if (!result.success) {
+    const stderr = result.stderr.toString().trim()
+    throw new Error(`子进程失败 (${JSON.stringify(spec)}): ${stderr || `exit ${result.exitCode}`}`)
   }
-  return { callsPerWrite: (calls - before) / 200, p50: median(samples) }
+  const stdout = result.stdout.toString().trim()
+  const lastLine = stdout.split('\n').pop() ?? ''
+  return JSON.parse(lastLine) as T
 }
 
-function runRenderBenchmark(): boolean {
-  console.log('\n## 渲染缓存随文档增长')
-  const small = measureRender(10 * 1024)
-  const large = measureRender(50 * 1024)
-  const passed = small.callsPerWrite === large.callsPerWrite
-  console.log(
-    `- 10 KB → 50 KB：每次写入渲染函数调用 ${small.callsPerWrite} → ${large.callsPerWrite}；` +
-      `p50 ${formatDuration(small.p50)} → ${formatDuration(large.p50)}；${passed ? 'PASS' : 'FAIL'}`,
-  )
+// ---------- 终端宽字符对齐表格 ----------
+
+function charDisplayWidth(code: number): number {
+  if (
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe10 && code <= 0xfe6f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6)
+  ) {
+    return 2
+  }
+  return 1
+}
+
+function displayWidth(text: string): number {
+  let width = 0
+  for (const ch of text) {
+    width += charDisplayWidth(ch.codePointAt(0) ?? 0)
+  }
+  return width
+}
+
+function padCell(text: string, width: number, align: 'left' | 'right'): string {
+  const pad = Math.max(0, width - displayWidth(text))
+  const spaces = ' '.repeat(pad)
+  return align === 'right' ? spaces + text : text + spaces
+}
+
+function printTable(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+  aligns: readonly ('left' | 'right')[],
+): void {
+  const widths = headers.map((header, column) => {
+    let max = displayWidth(header)
+    for (const row of rows) {
+      const cellWidth = displayWidth(row[column] ?? '')
+      if (cellWidth > max) max = cellWidth
+    }
+    return max
+  })
+
+  const formatRow = (cells: readonly string[]) =>
+    '| ' +
+    cells
+      .map((cell, column) => padCell(cell, widths[column]!, aligns[column] ?? 'left'))
+      .join(' | ') +
+    ' |'
+
+  const separator = '|-' + widths.map((width) => '-'.repeat(width)).join('-|-') + '-|'
+
+  console.log(formatRow(headers))
+  console.log(separator)
+  for (const row of rows) {
+    console.log(formatRow(row))
+  }
+}
+
+function ratioText(other: number, base: number): string {
+  if (base <= 0) return '∞'
+  return `${(other / base).toFixed(2)}×`
+}
+
+function mark(passed: boolean): string {
+  return passed ? 'PASS' : 'FAIL'
+}
+
+// ---------- 各赛道执行 ----------
+
+async function runOneshotTrack(sizesKb: readonly number[], cooldownMs: number): Promise<boolean> {
+  console.log('\n## 1. 全量解析 vs commonmark（smoth-mark 开启全扩展）')
+  const rows: string[][] = []
+  let passed = true
+
+  for (const sizeKb of sizesKb) {
+    const sizeBytes = sizeKb * 1024
+    for (const mode of ['core', 'html'] as const) {
+      const smoth = await runIsolated<TimingOutput>(
+        { kind: 'oneshot', sizeBytes, mode, lib: 'smoth-mark' },
+        cooldownMs,
+      )
+      const cm = await runIsolated<TimingOutput>(
+        { kind: 'oneshot', sizeBytes, mode, lib: 'commonmark' },
+        cooldownMs,
+      )
+      const ok = smoth.medianMs < cm.medianMs
+      passed = passed && ok
+      rows.push([
+        `${sizeKb} KB`,
+        mode === 'core' ? '纯核心解析' : 'HTML 端到端',
+        formatDuration(smoth.medianMs),
+        formatDuration(cm.medianMs),
+        ratioText(cm.medianMs, smoth.medianMs),
+        mark(ok),
+      ])
+    }
+  }
+
+  printTable(['规模', '口径', 'smoth-mark', 'commonmark', '领先倍率', '判定'], rows, [
+    'left',
+    'left',
+    'right',
+    'right',
+    'right',
+    'left',
+  ])
   return passed
 }
 
-console.log('smoth-mark 双雄双口径性能基准（基础 + GFM + 数学 + HTML + 自定义容器）')
-let oneShotPassed = true
-let streamPassed = true
-let reparsePassed = true
-for (const document of documents) {
-  const result = reportDocument(document)
-  oneShotPassed = oneShotPassed && result.oneShotPass
-  streamPassed = streamPassed && result.streamPass
-  reparsePassed = reparsePassed && result.reparsePass
-}
-const freezePassed = runFreezeBenchmark()
-const renderPassed = runRenderBenchmark()
+async function runStreamTrack(
+  sizesKb: readonly number[],
+  cooldownMs: number,
+): Promise<{ passed: boolean; engine10Kb: Map<number, number> }> {
+  console.log('\n## 2. 流式解析 vs streaming-markdown')
+  const rows: string[][] = []
+  const engine10Kb = new Map<number, number>()
+  let passed = true
 
-if (blackhole < 0) console.log(blackhole)
+  for (const sizeKb of sizesKb) {
+    const sizeBytes = sizeKb * 1024
+    for (const chunkSize of CHUNK_SIZES) {
+      const smothPure = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'pure', lib: 'smoth-mark' },
+        cooldownMs,
+      )
+      const smdPure = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'pure', lib: 'streaming-markdown' },
+        cooldownMs,
+      )
+      const engine = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'pure', lib: 'smoth-engine' },
+        cooldownMs,
+      )
+      if (sizeKb === 10) engine10Kb.set(chunkSize, engine.medianMs)
 
-console.log('')
-console.log(
-  `全量 vs commonmark：${oneShotPassed ? 'PASS' : 'FAIL'}；` +
-    `流式 vs streaming-markdown：${streamPassed ? 'PASS' : 'FAIL'}；` +
-    `engine vs commonmark 重解析 ≥10×：${reparsePassed ? 'PASS' : 'FAIL'}；` +
-    `冻结复杂度：${freezePassed ? 'PASS' : 'FAIL'}；` +
-    `渲染缓存：${renderPassed ? 'PASS' : 'FAIL'}`,
-)
-if (!oneShotPassed || !streamPassed || !reparsePassed || !freezePassed || !renderPassed) {
-  throw new Error(
-    '性能基准未通过：全量须快于 commonmark，事件流须快于 streaming-markdown，engine 相对 commonmark 重解析须 ≥10×，闭合后重算恒定且 p50 耗时比 ≤ 3，渲染调用不得随已闭合长度增长',
+      const pureOk = smothPure.medianMs < smdPure.medianMs
+      passed = passed && pureOk
+      rows.push([
+        `${sizeKb} KB`,
+        `${chunkSize} 字符`,
+        '纯事件流',
+        formatDuration(smothPure.medianMs),
+        formatDuration(smdPure.medianMs),
+        ratioText(smdPure.medianMs, smothPure.medianMs),
+        formatDuration(engine.medianMs),
+        mark(pureOk),
+      ])
+
+      const smothHtml = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'html', lib: 'smoth-mark' },
+        cooldownMs,
+      )
+      const smdHtml = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'html', lib: 'streaming-markdown' },
+        cooldownMs,
+      )
+      const htmlOk = smothHtml.medianMs < smdHtml.medianMs
+      passed = passed && htmlOk
+      rows.push([
+        `${sizeKb} KB`,
+        `${chunkSize} 字符`,
+        'HTML 端到端',
+        formatDuration(smothHtml.medianMs),
+        formatDuration(smdHtml.medianMs),
+        ratioText(smdHtml.medianMs, smothHtml.medianMs),
+        '—',
+        mark(htmlOk),
+      ])
+    }
+  }
+
+  printTable(
+    ['规模', '分片', '口径', 'smoth-stream', 'streaming-md', '领先倍率', 'engine 参考', '判定'],
+    rows,
+    ['left', 'left', 'left', 'right', 'right', 'right', 'right', 'left'],
   )
+  return { passed, engine10Kb }
 }
+
+async function runReparseTrack(
+  engine10Kb: Map<number, number>,
+  cooldownMs: number,
+): Promise<boolean> {
+  console.log('\n## 3. 增量引擎 vs commonmark 逐片重解析（10 KB，门禁 ≥10×）')
+  const rows: string[][] = []
+  let passed = true
+
+  for (const chunkSize of CHUNK_SIZES) {
+    let engineMs = engine10Kb.get(chunkSize)
+    if (engineMs === undefined) {
+      const engine = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes: 10 * 1024, chunkSize, mode: 'pure', lib: 'smoth-engine' },
+        cooldownMs,
+      )
+      engineMs = engine.medianMs
+    }
+    const cm = await runIsolated<TimingOutput>(
+      { kind: 'reparse', sizeBytes: 10 * 1024, chunkSize },
+      cooldownMs,
+    )
+    const ok = cm.medianMs / engineMs >= 10
+    passed = passed && ok
+    rows.push([
+      `${chunkSize} 字符`,
+      formatDuration(engineMs),
+      formatDuration(cm.medianMs),
+      formatSpeedup(cm.medianMs, engineMs),
+      mark(ok),
+    ])
+  }
+
+  printTable(['分片', 'smoth-engine', 'commonmark 重解析', '领先倍率', '判定'], rows, [
+    'left',
+    'right',
+    'right',
+    'right',
+    'left',
+  ])
+  return passed
+}
+
+async function runLongBlockTrack(cooldownMs: number): Promise<boolean> {
+  console.log('\n## 4. 长活跃块线性度（16 字符分片，N → 2N，增长比门禁 ≤3×）')
+  const rows: string[][] = []
+  let passed = true
+
+  for (let index = 0; index < longBlockScenarios.length; index++) {
+    const scenario = longBlockScenarios[index]!
+    const eng1 = await runIsolated<TimingOutput>(
+      { kind: 'long-block', scenarioIndex: index, scale: 1, lib: 'smoth-engine' },
+      cooldownMs,
+    )
+    const eng2 = await runIsolated<TimingOutput>(
+      { kind: 'long-block', scenarioIndex: index, scale: 2, lib: 'smoth-engine' },
+      cooldownMs,
+    )
+    const engGrowth = eng2.medianMs / eng1.medianMs
+    const engOk = engGrowth <= 3
+    passed = passed && engOk
+    rows.push([
+      scenario.name,
+      'smoth-engine',
+      `${formatDuration(eng1.medianMs)} (max ${formatDuration(eng1.maxChunkMs ?? 0)})`,
+      `${formatDuration(eng2.medianMs)} (max ${formatDuration(eng2.maxChunkMs ?? 0)})`,
+      `2N/N ${engGrowth.toFixed(2)}×`,
+      mark(engOk),
+    ])
+
+    const stream1 = await runIsolated<TimingOutput>(
+      { kind: 'long-block', scenarioIndex: index, scale: 1, lib: 'smoth-stream' },
+      cooldownMs,
+    )
+    const stream2 = await runIsolated<TimingOutput>(
+      { kind: 'long-block', scenarioIndex: index, scale: 2, lib: 'smoth-stream' },
+      cooldownMs,
+    )
+    const streamGrowth = stream2.medianMs / stream1.medianMs
+    const streamOk = streamGrowth <= 3
+    passed = passed && streamOk
+    rows.push([
+      scenario.name,
+      'smoth-stream',
+      formatDuration(stream1.medianMs),
+      formatDuration(stream2.medianMs),
+      `2N/N ${streamGrowth.toFixed(2)}×`,
+      mark(streamOk),
+    ])
+
+    if (SMD_SUPPORTED_LONG_BLOCKS.has(scenario.name)) {
+      const smd1 = await runIsolated<TimingOutput>(
+        { kind: 'long-block', scenarioIndex: index, scale: 1, lib: 'streaming-markdown' },
+        cooldownMs,
+      )
+      const smd2 = await runIsolated<TimingOutput>(
+        { kind: 'long-block', scenarioIndex: index, scale: 2, lib: 'streaming-markdown' },
+        cooldownMs,
+      )
+      const vsSmdOk = stream1.medianMs < smd1.medianMs && stream2.medianMs < smd2.medianMs
+      passed = passed && vsSmdOk
+      rows.push([
+        scenario.name,
+        'streaming-md',
+        formatDuration(smd1.medianMs),
+        formatDuration(smd2.medianMs),
+        `smoth 快 ${ratioText(smd1.medianMs, stream1.medianMs)} / ${ratioText(smd2.medianMs, stream2.medianMs)}`,
+        mark(vsSmdOk),
+      ])
+    }
+  }
+
+  printTable(['场景', '引擎', 'N 耗时', '2N 耗时', '增长 / 对比', '判定'], rows, [
+    'left',
+    'left',
+    'right',
+    'right',
+    'right',
+    'left',
+  ])
+  return passed
+}
+
+async function runComplexityTrack(
+  runFreeze: boolean,
+  runRender: boolean,
+  cooldownMs: number,
+): Promise<boolean> {
+  console.log('\n## 5. 冻结复杂度 & 渲染缓存（小规模 → 大规模，重算/调用恒定且耗时比 ≤3×）')
+  const rows: string[][] = []
+  let passed = true
+
+  if (runFreeze) {
+    for (let index = 0; index < freezeScenarios.length; index++) {
+      const scenario = freezeScenarios[index]!
+      const res = await runIsolated<FreezeOutput>(
+        { kind: 'freeze', scenarioIndex: index },
+        cooldownMs,
+      )
+      const ratio = res.smallP50 > 0 ? res.largeP50 / res.smallP50 : Infinity
+      const ok = res.smallReparsed === res.largeReparsed && ratio <= 3
+      passed = passed && ok
+      rows.push([
+        `冻结 · ${scenario.name}`,
+        `${res.smallReparsed} → ${res.largeReparsed} 节点/写`,
+        `${formatDuration(res.smallP50)} → ${formatDuration(res.largeP50)}`,
+        `${ratio.toFixed(2)}×`,
+        mark(ok),
+      ])
+    }
+  }
+
+  if (runRender) {
+    const res = await runIsolated<RenderCacheOutput>({ kind: 'render-cache' }, cooldownMs)
+    const ratio = res.smallP50 > 0 ? res.largeP50 / res.smallP50 : Infinity
+    const ok = res.smallCalls === res.largeCalls
+    passed = passed && ok
+    rows.push([
+      '渲染缓存 · 10→50 KB',
+      `${res.smallCalls} → ${res.largeCalls} 次/写`,
+      `${formatDuration(res.smallP50)} → ${formatDuration(res.largeP50)}`,
+      `${ratio.toFixed(2)}×`,
+      mark(ok),
+    ])
+  }
+
+  printTable(['检查项', '工作量变化', 'p50 耗时变化', '耗时比', '判定'], rows, [
+    'left',
+    'right',
+    'right',
+    'right',
+    'left',
+  ])
+  return passed
+}
+
+async function main(): Promise<void> {
+  const options = parseCli()
+  if (options.tracks.size === 0) return
+
+  const cpu = os.cpus()[0]?.model ?? 'unknown'
+  console.log('smoth-mark 顺序隔离性能基准（单库独立子进程，独占 CPU）')
+  console.log(
+    `环境：Bun ${Bun.version} · ${os.platform()}/${os.arch()} · ${cpu} · 进程冷却 ${options.cooldownMs} ms`,
+  )
+
+  const summary: { readonly label: string; readonly ok: boolean }[] = []
+  let engine10Kb = new Map<number, number>()
+
+  if (options.tracks.has('oneshot')) {
+    const ok = await runOneshotTrack(options.sizesKb, options.cooldownMs)
+    summary.push({ label: '全量 vs commonmark', ok })
+  }
+  if (options.tracks.has('stream')) {
+    const res = await runStreamTrack(options.sizesKb, options.cooldownMs)
+    engine10Kb = res.engine10Kb
+    summary.push({ label: '流式 vs streaming-markdown', ok: res.passed })
+  }
+  if (options.tracks.has('reparse')) {
+    const ok = await runReparseTrack(engine10Kb, options.cooldownMs)
+    summary.push({ label: '增量 vs 重解析 ≥10×', ok })
+  }
+  if (options.tracks.has('long-block')) {
+    const ok = await runLongBlockTrack(options.cooldownMs)
+    summary.push({ label: '长活跃块线性度 & vs smd', ok })
+  }
+  if (options.tracks.has('freeze') || options.tracks.has('render')) {
+    const ok = await runComplexityTrack(
+      options.tracks.has('freeze'),
+      options.tracks.has('render'),
+      options.cooldownMs,
+    )
+    summary.push({ label: '冻结复杂度 & 渲染缓存', ok })
+  }
+
+  console.log('\n## 总结')
+  console.log(summary.map((item) => `${item.label}：${mark(item.ok)}`).join(' ｜ '))
+
+  if (summary.some((item) => !item.ok)) {
+    throw new Error('存在未通过的性能门禁，请查看上方表格')
+  }
+}
+
+await main()

@@ -16,8 +16,7 @@
     }
   },
   "scripts": {
-    "bench": "bun benchmarks/index.ts && bun benchmarks/competitors.ts",
-    "bench:competitors": "bun benchmarks/competitors.ts",
+    "bench": "bun benchmarks/index.ts",
     "build": "vp pack",
     "check": "vp check",
     "dev": "vp dev --open /demo/",

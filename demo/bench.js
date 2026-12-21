@@ -1,325 +1,509 @@
 import * as smd from 'streaming-markdown'
 import { createBenchmarkDocument } from '../benchmarks/documents.ts'
 import { createSmothDomHandler, escapeHtml } from '../benchmarks/html-render.ts'
-import { formatDuration, formatSpeedup } from '../benchmarks/timing.ts'
+import { formatDuration, formatSpeedup, median } from '../benchmarks/timing.ts'
 import { createMarkdownStream } from '../src/index.ts'
 import { initLiveArena } from './live-arena.js'
 
 const $ = (id) => document.getElementById(id)
-const sizeSelect = $('bench-size')
-const runButton = $('bench-run')
-const statusEl = $('bench-status')
-const progressBar = $('bench-progress-bar')
-const oneShotResult = $('one-shot-result')
-const nativeResult = $('native-result')
-const domResult = $('dom-result')
-const reparseResult = $('reparse-result')
-const oneShotDoc = $('one-shot-doc')
-const nativeDoc = $('native-doc')
-const domDoc = $('dom-doc')
 
-const chunkSizes = [4, 8, 16]
-let worker = null
-let running = false
+const CHUNK_SIZES = [4, 8, 16]
+const WORKER_COOLDOWN_MS = 160
+const DOM_COOLDOWN_MS = 220
 
-const placeholder = '<p class="placeholder">点击「开始测量」后显示结果。</p>'
-
-function setProgress(percent) {
-  progressBar.style.width = `${percent}%`
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function resetResults() {
-  oneShotResult.innerHTML = placeholder
-  nativeResult.innerHTML = placeholder
-  domResult.innerHTML = placeholder
-  reparseResult.innerHTML = placeholder
-  oneShotDoc.textContent = '—'
-  nativeDoc.textContent = '—'
-  domDoc.textContent = '—'
-  setProgress(0)
-}
-
-function median(samples) {
-  const sorted = [...samples].sort((left, right) => left - right)
-  return sorted[Math.floor((sorted.length - 1) * 0.5)] ?? 0
-}
-
-function measureAlternating(tasks, warmup, rounds) {
-  const count = tasks.length
-  for (let round = 0; round < warmup; round++) {
-    for (let offset = 0; offset < count; offset++) {
-      tasks[(round + offset) % count]()
+function nextFrames(count = 2) {
+  return new Promise((resolve) => {
+    let remaining = count
+    const step = () => {
+      remaining--
+      if (remaining <= 0) resolve()
+      else requestAnimationFrame(step)
     }
-  }
-  const samples = Array.from({ length: count }, () => [])
-  for (let round = 0; round < rounds; round++) {
-    for (let offset = 0; offset < count; offset++) {
-      const index = (round + offset) % count
-      const start = performance.now()
-      tasks[index]()
-      samples[index][round] = performance.now() - start
-    }
-  }
-  return samples.map((series) => median(series))
+    requestAnimationFrame(step)
+  })
 }
 
-function renderPairRows(name, note, smoth, other, otherName) {
-  const max = Math.max(smoth, other, 0.001)
-  const smothWins = smoth < other
-  const ratio = smoth === 0 ? Infinity : other / smoth
-  return `
-    <div class="bench-group">
-      <h3>${escapeHtml(name)}</h3>
-      <div class="bench-row is-highlight">
-        <div class="bench-row-head">
-          <span class="bench-name">smoth-mark</span>
-          <span class="bench-value">${formatDuration(smoth)}</span>
-          <span class="bench-ratio">${smothWins ? `${ratio.toFixed(2)}× 快` : `${(1 / ratio).toFixed(2)}× 慢`}</span>
-        </div>
-        <div class="bench-track"><i style="width:${Math.max(2, (smoth / max) * 100)}%"></i></div>
-      </div>
-      <div class="bench-row">
-        <div class="bench-row-head">
-          <span class="bench-name">${escapeHtml(otherName)}</span>
-          <span class="bench-value">${formatDuration(other)}</span>
-          <span class="bench-ratio ${smothWins ? 'is-slow' : ''}">${ratio.toFixed(2)}×</span>
-        </div>
-        <div class="bench-track"><i class="${smothWins ? 'is-slow' : ''}" style="width:${Math.max(2, (other / max) * 100)}%"></i></div>
-      </div>
-      <span class="bench-note">${escapeHtml(note)}</span>
-    </div>
-  `
+function ratioBadge(other, smoth, minLead = 1) {
+  if (smoth === null || other === null) return '<span class="muted">—</span>'
+  const ratio = smoth > 0 ? other / smoth : Infinity
+  const pass = ratio >= minLead
+  const label =
+    minLead > 1
+      ? `${formatSpeedup(other, smoth)}`
+      : ratio >= 1
+        ? `${ratio.toFixed(2)}× 快`
+        : `${(1 / ratio).toFixed(2)}× 慢`
+  return `<span class="badge ${pass ? 'is-pass' : 'is-fail'}">${escapeHtml(label)}</span>`
 }
 
-function renderOneShot(rows) {
-  const allPass = rows.every((row) => row.smoth < row.competitor)
-  oneShotResult.innerHTML =
-    rows
-      .map((row) =>
-        renderPairRows(row.mode, row.note, row.smoth, row.competitor, row.competitorName),
-      )
-      .join('') +
-    `<p class="bench-verdict ${allPass ? 'is-pass' : 'is-fail'}">全量双口径全部快于 commonmark：${allPass ? 'PASS' : 'FAIL'}</p>`
+function fmtCell(value) {
+  if (value === null) return '<span class="muted">等待</span>'
+  if (value === 'running') return '<span class="is-running">运行中…</span>'
+  return formatDuration(value)
 }
 
-function renderNative(rows) {
-  let allPass = true
-  const groups = rows
-    .map((row) => {
-      const pureWin = row.smothPure < row.smdPure
-      const htmlWin = row.smothHtml < row.smdHtml
-      allPass = allPass && pureWin && htmlWin
-      const maxPure = Math.max(row.smothPure, row.smdPure, 0.001)
-      const maxHtml = Math.max(row.smothHtml, row.smdHtml, row.engineMs, 0.001)
-      return `
-        <div class="bench-group">
-          <h3>${row.chunkSize} 字符 / 片（${row.chunks} 片）</h3>
-          <div class="bench-row is-highlight">
-            <div class="bench-row-head">
-              <span class="bench-name">纯事件流 · smoth-mark</span>
-              <span class="bench-value">${formatDuration(row.smothPure)}</span>
-              <span class="bench-ratio">${formatSpeedup(row.smdPure, row.smothPure)} ${pureWin ? 'PASS' : 'FAIL'}</span>
-            </div>
-            <div class="bench-track"><i style="width:${Math.max(2, (row.smothPure / maxPure) * 100)}%"></i></div>
-          </div>
-          <div class="bench-row">
-            <div class="bench-row-head">
-              <span class="bench-name">纯事件流 · streaming-markdown</span>
-              <span class="bench-value">${formatDuration(row.smdPure)}</span>
-              <span class="bench-ratio ${pureWin ? 'is-slow' : ''}">${(row.smdPure / row.smothPure).toFixed(2)}×</span>
-            </div>
-            <div class="bench-track"><i class="${pureWin ? 'is-slow' : ''}" style="width:${Math.max(2, (row.smdPure / maxPure) * 100)}%"></i></div>
-          </div>
-          <div class="bench-row is-highlight">
-            <div class="bench-row-head">
-              <span class="bench-name">HTML E2E · smoth-mark</span>
-              <span class="bench-value">${formatDuration(row.smothHtml)}</span>
-              <span class="bench-ratio">${formatSpeedup(row.smdHtml, row.smothHtml)} ${htmlWin ? 'PASS' : 'FAIL'}</span>
-            </div>
-            <div class="bench-track"><i style="width:${Math.max(2, (row.smothHtml / maxHtml) * 100)}%"></i></div>
-          </div>
-          <div class="bench-row">
-            <div class="bench-row-head">
-              <span class="bench-name">HTML E2E · streaming-markdown</span>
-              <span class="bench-value">${formatDuration(row.smdHtml)}</span>
-              <span class="bench-ratio ${htmlWin ? 'is-slow' : ''}">${(row.smdHtml / row.smothHtml).toFixed(2)}×</span>
-            </div>
-            <div class="bench-track"><i class="${htmlWin ? 'is-slow' : ''}" style="width:${Math.max(2, (row.smdHtml / maxHtml) * 100)}%"></i></div>
-          </div>
-          <div class="bench-row">
-            <div class="bench-row-head">
-              <span class="bench-name">参考 · createMarkdownEngine (节点树 + 冻结)</span>
-              <span class="bench-value">${formatDuration(row.engineMs)}</span>
-              <span class="bench-ratio">平均 ${formatDuration(row.engineMs / row.chunks)}/片</span>
-            </div>
-            <div class="bench-track"><i style="width:${Math.max(2, (row.engineMs / maxHtml) * 100)}%"></i></div>
-          </div>
-        </div>
-      `
-    })
-    .join('')
-  nativeResult.innerHTML =
-    groups +
-    `<p class="bench-verdict ${allPass ? 'is-pass' : 'is-fail'}">事件流全部快于 streaming-markdown：${allPass ? 'PASS' : 'FAIL'}</p>`
-}
+function initSteadyBenchmark(onBeforeStart) {
+  const sizeSelect = $('bench-size')
+  const runButton = $('bench-run')
+  const stopButton = $('bench-stop')
+  const statusEl = $('bench-status')
+  const progressBar = $('bench-progress-bar')
+  const oneShotEl = $('one-shot-result')
+  const streamEl = $('stream-result')
+  const reparseEl = $('reparse-result')
+  const docMetaEl = $('steady-doc-meta')
 
-function runDomBenchmark(sizeBytes) {
-  const doc = createBenchmarkDocument(sizeBytes)
-  const text = doc.text
-  let blackhole = 0
-  const rows = []
+  let activeWorker = null
+  let running = false
+  let runToken = 0
 
-  for (const chunkSize of chunkSizes) {
-    const chunks = Math.ceil(text.length / chunkSize)
-    const [smothMs, smdMs] = measureAlternating(
-      [
-        () => {
-          const root = document.createElement('div')
-          const handler = createSmothDomHandler(root)
-          const stream = createMarkdownStream(handler)
-          for (let offset = 0; offset < text.length; offset += chunkSize) {
-            stream.write(text.slice(offset, offset + chunkSize))
-          }
-          stream.end()
-          blackhole += root.childNodes.length
-        },
-        () => {
-          const root = document.createElement('div')
-          const parser = smd.parser(smd.default_renderer(root))
-          for (let offset = 0; offset < text.length; offset += chunkSize) {
-            smd.parser_write(parser, text.slice(offset, offset + chunkSize))
-          }
-          smd.parser_end(parser)
-          blackhole += root.childNodes.length
-        },
+  let state = createEmptyState(10240)
+
+  function createEmptyState(sizeBytes) {
+    const doc = createBenchmarkDocument(sizeBytes)
+    return {
+      doc,
+      oneShot: [
+        { mode: 'core', label: '纯核心解析', smoth: null, cm: null },
+        { mode: 'html', label: 'HTML 端到端', smoth: null, cm: null },
       ],
-      2,
-      5,
-    )
-    rows.push({ chunkSize, chunks, smothMs, smdMs })
+      stream: CHUNK_SIZES.flatMap((chunkSize) => [
+        { chunkSize, kind: 'pure', label: '纯事件流', smoth: null, smd: null, engine: null },
+        { chunkSize, kind: 'html', label: 'HTML 端到端', smoth: null, smd: null, engine: null },
+        { chunkSize, kind: 'dom', label: '离屏 DOM', smoth: null, smd: null, engine: null },
+      ]),
+      reparse: CHUNK_SIZES.map((chunkSize) => ({
+        chunkSize,
+        engine: null,
+        cm: null,
+      })),
+    }
   }
-  if (blackhole < 0) console.log(blackhole)
 
-  const allPass = rows.every((row) => row.smothMs < row.smdMs)
-  domDoc.textContent = `${doc.label} / ${doc.bytes} 字节`
-  domResult.innerHTML =
-    rows
-      .map((row) =>
-        renderPairRows(
-          `${row.chunkSize} 字符 / 片（${row.chunks} 片）`,
-          '离屏 div：createSmothDomHandler (Text.appendData) vs smd.default_renderer',
-          row.smothMs,
-          row.smdMs,
-          'streaming-markdown',
-        ),
+  function renderTables() {
+    docMetaEl.textContent = `${state.doc.label}（${state.doc.bytes} 字节 / ${state.doc.sections} 小节）`
+
+    const oneShotRows = state.oneShot
+      .map(
+        (row) => `
+          <tr>
+            <td>${escapeHtml(row.label)}</td>
+            <td class="num is-accent">${fmtCell(row.smoth)}</td>
+            <td class="num">${fmtCell(row.cm)}</td>
+            <td class="num">${ratioBadge(
+              typeof row.cm === 'number' ? row.cm : null,
+              typeof row.smoth === 'number' ? row.smoth : null,
+            )}</td>
+          </tr>
+        `,
       )
-      .join('') +
-    `<p class="bench-verdict ${allPass ? 'is-pass' : 'is-fail'}">原生 DOM 端到端全部快于 streaming-markdown：${allPass ? 'PASS' : 'FAIL'}</p>`
-}
+      .join('')
+    oneShotEl.innerHTML = `
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>口径</th>
+            <th class="num">smoth-mark（全扩展）</th>
+            <th class="num">commonmark</th>
+            <th class="num">对比</th>
+          </tr>
+        </thead>
+        <tbody>${oneShotRows}</tbody>
+      </table>
+    `
 
-function renderReparse(rows) {
-  const head = `<div class="bench-table-head"><span>竞品</span>${rows
-    .map((row) => `<span>${row.chunkSize} 字符</span>`)
-    .join('')}</div>`
-  const smothRow = `<div class="bench-table-row is-highlight"><span>smoth-mark engine</span>${rows
-    .map((row) => `<span>${formatDuration(row.smothMilliseconds)}</span>`)
-    .join('')}</div>`
-  const body = `<div class="bench-table-row"><span>commonmark</span>${rows
-    .map((row) => {
-      const parser = row.parsers[0]
-      return `<span>${formatDuration(parser.milliseconds)}<em>${formatSpeedup(parser.milliseconds, row.smothMilliseconds)}</em></span>`
-    })
-    .join('')}</div>`
-  const allLead = rows.every((row) => row.parsers[0].milliseconds / row.smothMilliseconds >= 10)
-  reparseResult.innerHTML = `
-    <div class="bench-table">${head}${smothRow}${body}</div>
-    <p class="bench-verdict ${allLead ? 'is-pass' : 'is-fail'}">
-      createMarkdownEngine 对 commonmark 逐片重解析 ≥10× 领先：${allLead ? 'PASS' : 'FAIL'}
-    </p>
-  `
-}
+    const streamRows = state.stream
+      .map((row) => {
+        const smothNum = typeof row.smoth === 'number' ? row.smoth : null
+        const smdNum = typeof row.smd === 'number' ? row.smd : null
+        const engineCell =
+          row.kind === 'pure' ? fmtCell(row.engine) : '<span class="muted">—</span>'
+        return `
+          <tr>
+            <td>${row.chunkSize} 字符</td>
+            <td>${escapeHtml(row.label)}</td>
+            <td class="num is-accent">${fmtCell(row.smoth)}</td>
+            <td class="num">${fmtCell(row.smd)}</td>
+            <td class="num">${ratioBadge(smdNum, smothNum)}</td>
+            <td class="num">${engineCell}</td>
+          </tr>
+        `
+      })
+      .join('')
+    streamEl.innerHTML = `
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>分片</th>
+            <th>口径</th>
+            <th class="num">smoth-stream</th>
+            <th class="num">streaming-markdown</th>
+            <th class="num">对比</th>
+            <th class="num">engine 参考</th>
+          </tr>
+        </thead>
+        <tbody>${streamRows}</tbody>
+      </table>
+    `
 
-function finishRun() {
-  running = false
-  runButton.disabled = false
-  runButton.textContent = '▶ 再次测量'
-}
+    const reparseRows = state.reparse
+      .map(
+        (row) => `
+          <tr>
+            <td>${row.chunkSize} 字符</td>
+            <td class="num is-accent">${fmtCell(row.engine)}</td>
+            <td class="num">${fmtCell(row.cm)}</td>
+            <td class="num">${ratioBadge(
+              typeof row.cm === 'number' ? row.cm : null,
+              typeof row.engine === 'number' ? row.engine : null,
+              10,
+            )}</td>
+          </tr>
+        `,
+      )
+      .join('')
+    reparseEl.innerHTML = `
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>分片（固定 10 KB）</th>
+            <th class="num">smoth-engine</th>
+            <th class="num">commonmark 逐片重解析</th>
+            <th class="num">领先（门禁 ≥10×）</th>
+          </tr>
+        </thead>
+        <tbody>${reparseRows}</tbody>
+      </table>
+    `
+  }
 
-function start() {
-  if (running) return
-  if (worker) worker.terminate()
-  resetResults()
-  running = true
-  runButton.disabled = true
-  runButton.textContent = '测量中…'
-  statusEl.textContent = '启动 Worker…'
-  setProgress(5)
-
-  const sizeBytes = Number(sizeSelect.value)
-  worker = new Worker(new URL('./bench-worker.js', import.meta.url), { type: 'module' })
-  worker.onmessage = (event) => {
-    const message = event.data
-    if (message.type === 'progress') {
-      statusEl.textContent = message.text
-      return
-    }
-    if (message.type === 'one-shot') {
-      renderOneShot(message.data)
-      oneShotDoc.textContent = `${message.document.label} / ${message.document.bytes} 字节`
-      setProgress(25)
-      statusEl.textContent = '全量解析完成'
-      return
-    }
-    if (message.type === 'native') {
-      renderNative(message.data)
-      nativeDoc.textContent = `${message.document.label} / ${message.document.bytes} 字节`
-      setProgress(55)
-      statusEl.textContent = '原生流式完成'
-      return
-    }
-    if (message.type === 'reparse') {
-      renderReparse(message.data)
-      setProgress(75)
-      statusEl.textContent = '开始主线程原生 DOM 端到端测量…'
-      setTimeout(() => {
-        try {
-          runDomBenchmark(sizeBytes)
-          setProgress(100)
-          statusEl.textContent = '测量完成'
-        } catch (error) {
-          statusEl.textContent = `DOM 测量失败：${error instanceof Error ? error.message : String(error)}`
-          setProgress(0)
-        } finally {
-          finishRun()
+  function runInFreshWorker(task, token) {
+    return new Promise((resolve, reject) => {
+      if (token !== runToken) {
+        reject(new Error('cancelled'))
+        return
+      }
+      const worker = new Worker(new URL('./bench-worker.js', import.meta.url), { type: 'module' })
+      activeWorker = worker
+      worker.onmessage = (event) => {
+        worker.terminate()
+        if (activeWorker === worker) activeWorker = null
+        if (token !== runToken) {
+          reject(new Error('cancelled'))
+          return
         }
-      }, 16)
-      return
+        const payload = event.data
+        if (!payload?.ok) reject(new Error(payload?.message || 'Worker 执行失败'))
+        else resolve(payload.medianMs)
+      }
+      worker.onerror = (event) => {
+        worker.terminate()
+        if (activeWorker === worker) activeWorker = null
+        reject(new Error(event.message || 'Worker 错误'))
+      }
+      worker.postMessage(task)
+    })
+  }
+
+  function measureDomSingle(run) {
+    for (let i = 0; i < 2; i++) run()
+    const samples = []
+    for (let i = 0; i < 5; i++) {
+      const start = performance.now()
+      run()
+      samples.push(performance.now() - start)
     }
-    if (message.type === 'error') {
-      statusEl.textContent = `测量失败：${message.message}`
-      finishRun()
-      setProgress(0)
+    return median(samples)
+  }
+
+  function stop(reason = '已停止') {
+    runToken++
+    if (activeWorker) {
+      activeWorker.terminate()
+      activeWorker = null
+    }
+    running = false
+    runButton.disabled = false
+    stopButton.disabled = true
+    sizeSelect.disabled = false
+    statusEl.textContent = reason
+  }
+
+  async function start() {
+    if (running) return
+    onBeforeStart()
+    const sizeBytes = Number(sizeSelect.value) || 10240
+    state = createEmptyState(sizeBytes)
+    renderTables()
+
+    running = true
+    const token = ++runToken
+    runButton.disabled = true
+    stopButton.disabled = false
+    sizeSelect.disabled = true
+    progressBar.style.width = '0%'
+
+    const steps = []
+
+    for (const row of state.oneShot) {
+      steps.push({
+        label: `全量 · ${row.label} · smoth-mark`,
+        markRunning: () => {
+          row.smoth = 'running'
+        },
+        run: async () => {
+          row.smoth = await runInFreshWorker(
+            { kind: 'oneshot', sizeBytes, mode: row.mode, lib: 'smoth-mark' },
+            token,
+          )
+        },
+      })
+      steps.push({
+        label: `全量 · ${row.label} · commonmark`,
+        markRunning: () => {
+          row.cm = 'running'
+        },
+        run: async () => {
+          row.cm = await runInFreshWorker(
+            { kind: 'oneshot', sizeBytes, mode: row.mode, lib: 'commonmark' },
+            token,
+          )
+        },
+      })
+    }
+
+    for (const row of state.stream) {
+      if (row.kind === 'dom') continue
+      steps.push({
+        label: `流式 ${row.chunkSize}字 · ${row.label} · smoth-stream`,
+        markRunning: () => {
+          row.smoth = 'running'
+        },
+        run: async () => {
+          row.smoth = await runInFreshWorker(
+            {
+              kind: 'stream',
+              sizeBytes,
+              chunkSize: row.chunkSize,
+              mode: row.kind,
+              lib: 'smoth-mark',
+            },
+            token,
+          )
+        },
+      })
+      steps.push({
+        label: `流式 ${row.chunkSize}字 · ${row.label} · streaming-markdown`,
+        markRunning: () => {
+          row.smd = 'running'
+        },
+        run: async () => {
+          row.smd = await runInFreshWorker(
+            {
+              kind: 'stream',
+              sizeBytes,
+              chunkSize: row.chunkSize,
+              mode: row.kind,
+              lib: 'streaming-markdown',
+            },
+            token,
+          )
+        },
+      })
+      if (row.kind === 'pure') {
+        steps.push({
+          label: `流式 ${row.chunkSize}字 · smoth-engine 参考`,
+          markRunning: () => {
+            row.engine = 'running'
+          },
+          run: async () => {
+            row.engine = await runInFreshWorker(
+              {
+                kind: 'stream',
+                sizeBytes,
+                chunkSize: row.chunkSize,
+                mode: 'pure',
+                lib: 'smoth-engine',
+              },
+              token,
+            )
+            if (sizeBytes === 10240) {
+              const target = state.reparse.find((item) => item.chunkSize === row.chunkSize)
+              if (target) target.engine = row.engine
+            }
+          },
+        })
+      }
+    }
+
+    // 离屏 DOM 按库顺序独占运行，每库间留冷却时间，避免交替 GC 干扰。
+    const text = state.doc.text
+    for (const row of state.stream) {
+      if (row.kind !== 'dom') continue
+      const chunkSize = row.chunkSize
+      steps.push({
+        label: `离屏 DOM ${chunkSize}字 · smoth-stream`,
+        cooldownMs: DOM_COOLDOWN_MS,
+        markRunning: () => {
+          row.smoth = 'running'
+        },
+        run: async () => {
+          await nextFrames(2)
+          let blackhole = 0
+          row.smoth = measureDomSingle(() => {
+            const root = document.createElement('div')
+            const stream = createMarkdownStream(createSmothDomHandler(root))
+            for (let offset = 0; offset < text.length; offset += chunkSize) {
+              stream.write(text.slice(offset, offset + chunkSize))
+            }
+            stream.end()
+            blackhole += root.childNodes.length
+            root.textContent = ''
+          })
+          if (blackhole < 0) console.log(blackhole)
+        },
+      })
+      steps.push({
+        label: `离屏 DOM ${chunkSize}字 · streaming-markdown`,
+        cooldownMs: DOM_COOLDOWN_MS,
+        markRunning: () => {
+          row.smd = 'running'
+        },
+        run: async () => {
+          await nextFrames(2)
+          let blackhole = 0
+          row.smd = measureDomSingle(() => {
+            const root = document.createElement('div')
+            const parser = smd.parser(smd.default_renderer(root))
+            for (let offset = 0; offset < text.length; offset += chunkSize) {
+              smd.parser_write(parser, text.slice(offset, offset + chunkSize))
+            }
+            smd.parser_end(parser)
+            blackhole += root.childNodes.length
+            root.textContent = ''
+          })
+          if (blackhole < 0) console.log(blackhole)
+        },
+      })
+    }
+
+    for (const row of state.reparse) {
+      if (sizeBytes !== 10240) {
+        steps.push({
+          label: `10 KB 增量参考 ${row.chunkSize}字 · smoth-engine`,
+          markRunning: () => {
+            row.engine = 'running'
+          },
+          run: async () => {
+            row.engine = await runInFreshWorker(
+              {
+                kind: 'stream',
+                sizeBytes: 10240,
+                chunkSize: row.chunkSize,
+                mode: 'pure',
+                lib: 'smoth-engine',
+              },
+              token,
+            )
+          },
+        })
+      }
+      steps.push({
+        label: `10 KB 逐片重解析 ${row.chunkSize}字 · commonmark`,
+        markRunning: () => {
+          row.cm = 'running'
+        },
+        run: async () => {
+          row.cm = await runInFreshWorker(
+            { kind: 'reparse', sizeBytes: 10240, chunkSize: row.chunkSize },
+            token,
+          )
+        },
+      })
+    }
+
+    try {
+      for (let i = 0; i < steps.length; i++) {
+        if (token !== runToken) return
+        const step = steps[i]
+        if (i > 0) {
+          const cool = step.cooldownMs ?? WORKER_COOLDOWN_MS
+          statusEl.textContent = `[${i}/${steps.length}] 冷却 ${cool} ms，释放堆与 CPU…`
+          await sleep(cool)
+          if (token !== runToken) return
+        }
+        step.markRunning()
+        renderTables()
+        statusEl.textContent = `[${i + 1}/${steps.length}] 独占运行：${step.label}`
+        await step.run()
+        if (token !== runToken) return
+        progressBar.style.width = `${Math.round(((i + 1) / steps.length) * 100)}%`
+        renderTables()
+      }
+      running = false
+      runButton.disabled = false
+      stopButton.disabled = true
+      sizeSelect.disabled = false
+      runButton.textContent = '▶ 再次测量'
+      statusEl.textContent = `全部完成（共 ${steps.length} 项顺序独占测量）`
+    } catch (error) {
+      if (token !== runToken) return
+      stop(`测量失败：${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  worker.onerror = (event) => {
-    statusEl.textContent = `Worker 错误：${event.message}`
-    finishRun()
-    setProgress(0)
+
+  runButton.addEventListener('click', () => void start())
+  stopButton.addEventListener('click', () => stop('已手动停止'))
+  sizeSelect.addEventListener('change', () => {
+    if (running) return
+    state = createEmptyState(Number(sizeSelect.value) || 10240)
+    progressBar.style.width = '0%'
+    statusEl.textContent = '规模已切换，点击开始顺序测量'
+    renderTables()
+  })
+
+  renderTables()
+  return {
+    isRunning: () => running,
+    stop: () => {
+      if (running) stop('已暂停（切换至其他测试）')
+    },
   }
-  worker.postMessage({ type: 'run', sizeBytes })
 }
 
-runButton.addEventListener('click', start)
+// ---------- 顶层双 Tab 管理 ----------
 
-sizeSelect.addEventListener('change', () => {
-  if (running) {
-    statusEl.textContent = '测量中，完成后可切换规模重新运行'
-    return
+const tabButtons = Array.from(document.querySelectorAll('[data-bench-tab]'))
+const tabPanels = Array.from(document.querySelectorAll('[data-bench-panel]'))
+
+function activateTab(name) {
+  for (const button of tabButtons) {
+    const active = button.dataset.benchTab === name
+    button.classList.toggle('is-active', active)
+    button.setAttribute('aria-selected', String(active))
   }
-  resetResults()
-  statusEl.textContent = '规模已变更，点击开始重新测量'
+  for (const panel of tabPanels) {
+    panel.hidden = panel.dataset.benchPanel !== name
+  }
+}
+
+for (const button of tabButtons) {
+  button.addEventListener('click', () => activateTab(button.dataset.benchTab))
+}
+
+let steadyController = null
+const arenaController = initLiveArena({
+  onBeforeStart: () => {
+    steadyController?.stop()
+  },
 })
 
-resetResults()
-runButton.disabled = false
-initLiveArena()
+steadyController = initSteadyBenchmark(() => {
+  arenaController?.stop()
+})
+
+activateTab('arena')

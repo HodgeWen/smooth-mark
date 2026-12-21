@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>smoth-mark · 实景输出对比与性能基准</title>
+    <title>smoth-mark · 性能基准</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body class="bench-page">
@@ -22,235 +22,164 @@
     </header>
 
     <main class="bench-main">
-      <section class="hero bench-hero">
-        <div class="eyebrow">live AI stream arena · dual-metric · in your browser</div>
-        <h1>实景输出对比与性能基准</h1>
-        <p>
-          先在真实可见 DOM 中用 24–96 KB 模拟真实 AI 回复流跑 4 路并行解析与输出对比（渲染效果、HTML
-          源码、单帧峰值与语义结构体检），再在下方 Web Worker 与离屏 DOM 中对决
-          <code>commonmark</code>（全量，开启全部扩展）与 <code>streaming-markdown</code>（流式）。
-        </p>
+      <section class="bench-header">
+        <div>
+          <h1>性能基准（顺序独占隔离）</h1>
+          <p class="bench-sub">
+            每个库按顺序独占运行，跑完立即释放 DOM / Worker 并冷却，消除多库并发互抢 CPU 与 GC
+            干扰。
+          </p>
+        </div>
+        <nav class="bench-tabs" role="tablist" aria-label="基准模式">
+          <button
+            class="bench-tab is-active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-bench-tab="arena"
+          >
+            实景流式渲染
+          </button>
+          <button
+            class="bench-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-bench-tab="steady"
+          >
+            纯性能基准
+          </button>
+        </nav>
       </section>
 
-      <section class="bench-section" id="arena-section">
-        <div class="bench-section-head">
-          <div>
-            <span class="node-kind node-kind--mixed">live showdown</span>
-            <h2>实景 AI 回复流 · 真实解析与输出对比</h2>
-            <p class="node-note">
-              确定性变长 SSE 分片（2–14 字符/片）并行喂给 4 路真实 DOM 渲染器，每帧轮转执行顺序。
-              <code>commonmark</code> 采用帧级合批全量重解析与 <code>innerHTML</code> 整树重建
-              （现实最佳合批策略），仍可直观看到长回复下的掉帧爬升与选区/状态破坏。
-            </p>
-          </div>
-          <span id="arena-corpus-info" class="muted arena-corpus-info">—</span>
-        </div>
-
-        <div class="arena-toolbar">
+      <!-- Tab 1: 实景流式渲染（单舞台顺序独占） -->
+      <section class="bench-panel" data-bench-panel="arena">
+        <div class="bench-toolbar">
           <label class="control">
-            <span>数据规模</span>
+            <span>规模</span>
             <select id="arena-scale">
               <option value="24576" selected>24 KB · 长篇技术回答</option>
               <option value="49152">48 KB · 深度架构报告</option>
-              <option value="98304">96 KB · 极限长回复压测</option>
+              <option value="98304">96 KB · 极限长回复</option>
             </select>
           </label>
           <label class="control">
-            <span>流式节奏</span>
+            <span>节奏</span>
             <select id="arena-cadence">
-              <option value="ai-normal">真实 AI 流 · 常规（2 片/帧）</option>
-              <option value="ai-fast" selected>真实 AI 流 · 高速（6 片/帧）</option>
+              <option value="ai-normal">常规 AI 流（2 片/帧）</option>
+              <option value="ai-fast" selected>高速 AI 流（6 片/帧）</option>
+              <option value="ultra-500">极速 500 tok/s</option>
               <option value="stress">高压竞速（32 片/帧）</option>
               <option value="burst">全速直跑（64 片/帧）</option>
             </select>
           </label>
           <button id="arena-start" class="button button-primary" type="button">
-            ▶ 开始实景对比
+            ▶ 开始顺序运行
           </button>
           <button id="arena-stop" class="button" type="button" disabled>■ 停止</button>
           <button id="arena-reset" class="button" type="button">↺ 重置</button>
+          <span id="arena-corpus-info" class="muted bench-meta">—</span>
+        </div>
 
-          <div class="arena-segmented" role="group" aria-label="输出视图">
-            <button id="arena-view-render" class="arena-seg is-active" type="button">
-              渲染视图
-            </button>
-            <button id="arena-view-html" class="arena-seg" type="button">HTML 源码</button>
+        <details class="bench-drawer">
+          <summary>高级选项与参与库筛选</summary>
+          <div class="bench-drawer-body">
+            <div class="bench-option-row">
+              <span class="bench-option-label">参与库</span>
+              <label class="bench-check">
+                <input type="checkbox" data-arena-lib="smoth-stream" checked />
+                <span>smoth-mark · stream</span>
+              </label>
+              <label class="bench-check">
+                <input type="checkbox" data-arena-lib="smoth-engine" checked />
+                <span>smoth-mark · engine</span>
+              </label>
+              <label class="bench-check">
+                <input type="checkbox" data-arena-lib="smd" checked />
+                <span>streaming-markdown</span>
+              </label>
+              <label class="bench-check">
+                <input type="checkbox" data-arena-lib="commonmark" checked />
+                <span>commonmark</span>
+              </label>
+            </div>
+            <div class="bench-option-row">
+              <label class="control">
+                <span>合成帧策略</span>
+                <select id="arena-frame-strategy">
+                  <option value="adaptive" selected>自适应 (16–50ms)</option>
+                  <option value="16">60 FPS (16ms)</option>
+                  <option value="50">20 FPS (50ms)</option>
+                  <option value="200">5 FPS (200ms)</option>
+                  <option value="1000">1 FPS (1000ms)</option>
+                </select>
+              </label>
+              <label class="bench-check">
+                <input id="arena-worker-mode" type="checkbox" />
+                <span>engine 使用 Worker 解析</span>
+              </label>
+              <label class="bench-check">
+                <input id="arena-code-highlight" type="checkbox" checked />
+                <span>零 DOM 代码高亮</span>
+              </label>
+              <label class="bench-check">
+                <input id="arena-autoscroll" type="checkbox" checked />
+                <span>运行中自动滚底</span>
+              </label>
+            </div>
+            <details class="bench-subdrawer">
+              <summary>查看原始测试 Markdown</summary>
+              <pre id="arena-source-pre" class="bench-source-pre"></pre>
+            </details>
           </div>
+        </details>
 
-          <label class="arena-check">
-            <input id="arena-sync-scroll" type="checkbox" checked />
-            <span>同步滚动</span>
-          </label>
-          <label class="arena-check">
-            <input id="arena-autoscroll" type="checkbox" checked />
-            <span>自动滚底</span>
-          </label>
-          <button id="arena-toggle-source" class="button button-ghost" type="button">
-            查看原始 Markdown
-          </button>
-          <span id="arena-status" class="muted arena-status">就绪</span>
+        <div class="bench-status-bar">
+          <div class="bench-progress"><i id="arena-progress-bar"></i></div>
+          <span id="arena-status" class="muted bench-status-text">就绪</span>
         </div>
 
-        <div class="progress bench-progress arena-progress"><i id="arena-progress-bar"></i></div>
-
-        <div id="arena-source-drawer" class="arena-source-drawer" hidden>
-          <div class="arena-source-head">
-            <span>原始测试 Markdown（只读）</span>
-            <span id="arena-source-meta" class="muted">—</span>
+        <section class="bench-block">
+          <div class="bench-block-head">
+            <h2>对比排行榜</h2>
+            <span class="muted">每库独立跑完即时落榜；完成后点击任一行可在下方舞台回放输出</span>
           </div>
-          <pre id="arena-source-pre" class="arena-source-pre"></pre>
-        </div>
+          <div id="arena-results" class="table-wrap"></div>
+        </section>
 
-        <div class="arena-grid">
-          <article class="arena-panel is-smoth" id="arena-panel-smoth-stream">
-            <header class="arena-panel-head">
-              <div>
-                <div class="arena-panel-title">
-                  <span class="node-kind node-kind--core">event stream</span>
-                  <h3>smoth-mark · stream</h3>
-                </div>
-                <span class="muted">createMarkdownStream · Text.appendData 直写</span>
-              </div>
-              <button id="arena-copy-smoth-stream" class="button arena-copy" type="button">
-                复制 HTML
-              </button>
-            </header>
-            <div class="arena-metrics">
-              <div class="arena-metric">
-                <span>累计耗时</span><b id="arena-total-smoth-stream">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>峰值单帧</span><b id="arena-peak-smoth-stream">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>更新统计</span><b id="arena-ops-smoth-stream">直写 0 片</b>
-              </div>
-              <div class="arena-metric">
-                <span>HTML / 节点</span><b id="arena-size-smoth-stream">—</b>
-              </div>
-            </div>
-            <div class="arena-viewport" id="arena-body-smoth-stream">
-              <div id="arena-mount-smoth-stream" class="markdown-body arena-render"></div>
-              <pre id="arena-html-smoth-stream" class="arena-html-view"></pre>
-            </div>
-          </article>
+        <details class="bench-drawer" id="arena-audit-details">
+          <summary>展开语义结构核验与帧统计详情</summary>
+          <div id="arena-audit" class="table-wrap bench-audit-body"></div>
+        </details>
 
-          <article class="arena-panel" id="arena-panel-smd">
-            <header class="arena-panel-head">
-              <div>
-                <div class="arena-panel-title">
-                  <span class="node-kind node-kind--inline">competitor</span>
-                  <h3>streaming-markdown</h3>
-                </div>
-                <span class="muted">smd.default_renderer · 原生 DOM 直写</span>
-              </div>
-              <button id="arena-copy-smd" class="button arena-copy" type="button">复制 HTML</button>
-            </header>
-            <div class="arena-metrics">
-              <div class="arena-metric">
-                <span>累计耗时</span><b id="arena-total-smd">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>峰值单帧</span><b id="arena-peak-smd">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>更新统计</span><b id="arena-ops-smd">直写 0 片</b>
-              </div>
-              <div class="arena-metric"><span>HTML / 节点</span><b id="arena-size-smd">—</b></div>
+        <section class="bench-stage">
+          <header class="bench-stage-head">
+            <div>
+              <h3 id="arena-stage-title">独占渲染舞台</h3>
+              <span id="arena-stage-meta" class="muted">
+                点击「开始顺序运行」后，将逐个库独占 CPU 与主线程进行测试
+              </span>
             </div>
-            <div class="arena-viewport" id="arena-body-smd">
-              <div id="arena-mount-smd" class="markdown-body arena-render"></div>
-              <pre id="arena-html-smd" class="arena-html-view"></pre>
+            <div class="bench-stage-actions">
+              <div class="bench-segmented" role="group" aria-label="输出视图">
+                <button id="arena-view-render" class="bench-seg is-active" type="button">
+                  渲染视图
+                </button>
+                <button id="arena-view-html" class="bench-seg" type="button">HTML 源码</button>
+              </div>
+              <button id="arena-copy-html" class="button button-xs" type="button">复制 HTML</button>
             </div>
-          </article>
-
-          <article class="arena-panel is-smoth" id="arena-panel-smoth-engine">
-            <header class="arena-panel-head">
-              <div>
-                <div class="arena-panel-title">
-                  <span class="node-kind node-kind--extension">node engine</span>
-                  <h3>smoth-mark · engine</h3>
-                </div>
-                <span class="muted">createMarkdownEngine · rAF 合批 · 局部直写 · 块级虚拟化</span>
-              </div>
-              <button id="arena-copy-smoth-engine" class="button arena-copy" type="button">
-                复制 HTML
-              </button>
-            </header>
-            <div class="arena-metrics">
-              <div class="arena-metric">
-                <span>累计耗时</span><b id="arena-total-smoth-engine">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>峰值单帧</span><b id="arena-peak-smoth-engine">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>更新统计</span><b id="arena-ops-smoth-engine">更新 0 次 / 0 块</b>
-              </div>
-              <div class="arena-metric">
-                <span>HTML / 节点</span><b id="arena-size-smoth-engine">—</b>
-              </div>
-            </div>
-            <div class="arena-viewport" id="arena-body-smoth-engine">
-              <div id="arena-mount-smoth-engine" class="markdown-body arena-render"></div>
-              <pre id="arena-html-smoth-engine" class="arena-html-view"></pre>
-            </div>
-          </article>
-
-          <article class="arena-panel" id="arena-panel-commonmark">
-            <header class="arena-panel-head">
-              <div>
-                <div class="arena-panel-title">
-                  <span class="node-kind node-kind--gfm">reparse</span>
-                  <h3>commonmark</h3>
-                </div>
-                <span class="muted">帧级合批全量重解析 · innerHTML 整树重建</span>
-              </div>
-              <button id="arena-copy-commonmark" class="button arena-copy" type="button">
-                复制 HTML
-              </button>
-            </header>
-            <div class="arena-metrics">
-              <div class="arena-metric">
-                <span>累计耗时</span><b id="arena-total-commonmark">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>峰值单帧</span><b id="arena-peak-commonmark">0.00 µs</b>
-              </div>
-              <div class="arena-metric">
-                <span>更新统计</span><b id="arena-ops-commonmark">重建 0 次</b>
-              </div>
-              <div class="arena-metric">
-                <span>HTML / 节点</span><b id="arena-size-commonmark">—</b>
-              </div>
-            </div>
-            <div class="arena-viewport" id="arena-body-commonmark">
-              <div id="arena-mount-commonmark" class="markdown-body arena-render"></div>
-              <pre id="arena-html-commonmark" class="arena-html-view"></pre>
-            </div>
-          </article>
-        </div>
-
-        <article class="bench-card bench-card--wide arena-audit-card" id="arena-audit">
-          <p class="placeholder">
-            点击「开始实景对比」完成一轮流式解析后，将直接对 4 个面板的真实 DOM
-            输出做结构与耗时体检。
-          </p>
-        </article>
+          </header>
+          <div class="bench-stage-viewport" id="arena-stage-body">
+            <div id="arena-stage-mount" class="markdown-body bench-stage-render"></div>
+            <pre id="arena-stage-html" class="bench-stage-html"></pre>
+          </div>
+        </section>
       </section>
 
-      <section class="bench-section" id="steady-section">
-        <div class="bench-section-head">
-          <div>
-            <span class="node-kind node-kind--core">steady benchmark</span>
-            <h2>稳态耗时基准（Web Worker + 离屏 DOM）</h2>
-            <p class="node-note">
-              解析与 HTML 端到端在 Web Worker 中自适应预热至稳态后交替轮转采样，原生 DOM
-              端到端在主线程离屏节点上实测。
-            </p>
-          </div>
-        </div>
-        <div class="bench-controls">
+      <!-- Tab 2: 纯性能基准（独立 Worker 顺序测 + 离屏 DOM 顺序测） -->
+      <section class="bench-panel" data-bench-panel="steady" hidden>
+        <div class="bench-toolbar">
           <label class="control">
             <span>文档规模</span>
             <select id="bench-size">
@@ -258,123 +187,41 @@
               <option value="51200">50 KB</option>
             </select>
           </label>
-          <button id="bench-run" class="button button-primary" type="button" disabled>
-            ▶ 开始测量
-          </button>
-          <span id="bench-status" class="muted">未开始</span>
+          <button id="bench-run" class="button button-primary" type="button">▶ 开始顺序测量</button>
+          <button id="bench-stop" class="button" type="button" disabled>■ 停止</button>
+          <span id="steady-doc-meta" class="muted bench-meta">—</span>
         </div>
-        <div class="progress bench-progress"><i id="bench-progress-bar"></i></div>
-      </section>
 
-      <section class="bench-grid">
-        <article class="bench-card">
-          <header class="bench-card-head">
-            <div>
-              <span class="node-kind node-kind--core">one-shot</span>
-              <h2>全量解析 vs commonmark</h2>
-            </div>
-            <span class="muted" id="one-shot-doc">—</span>
-          </header>
-          <p class="node-note">
-            交替轮转多轮中位数；<code>smoth-mark</code> 开启全部扩展
-            <code>[gfm, math, html, container]</code>，覆盖纯核心解析与原生 JS HTML 端到端。
-          </p>
-          <div id="one-shot-result" class="bench-result">
-            <p class="placeholder">点击「开始测量」后显示结果。</p>
-          </div>
-        </article>
+        <div class="bench-status-bar">
+          <div class="bench-progress"><i id="bench-progress-bar"></i></div>
+          <span id="bench-status" class="muted bench-status-text">
+            每个库在独立 Worker 中顺序执行并销毁，任务间冷却 160 ms
+          </span>
+        </div>
 
-        <article class="bench-card">
-          <header class="bench-card-head">
-            <div>
-              <span class="node-kind node-kind--inline">native stream</span>
-              <h2>流式解析 vs streaming-markdown</h2>
-            </div>
-            <span class="muted" id="native-doc">—</span>
-          </header>
-          <p class="node-note">
-            对比 <code>createMarkdownStream</code> 与
-            <code>streaming-markdown</code> 的纯事件流与同口径 HTML 端到端；另附
-            <code>createMarkdownEngine</code>（节点树 + 冻结）参考。
-          </p>
-          <div id="native-result" class="bench-result">
-            <p class="placeholder">点击「开始测量」后显示结果。</p>
+        <section class="bench-block">
+          <div class="bench-block-head">
+            <h2>1. 全量解析 vs commonmark</h2>
+            <span class="muted">smoth-mark 开启全部扩展 [gfm, math, html, container]</span>
           </div>
-        </article>
+          <div id="one-shot-result" class="table-wrap"></div>
+        </section>
 
-        <article class="bench-card bench-card--wide">
-          <header class="bench-card-head">
-            <div>
-              <span class="node-kind node-kind--extension">native dom</span>
-              <h2>原生 DOM 端到端（主线程离屏节点）</h2>
-            </div>
-            <span class="muted" id="dom-doc">—</span>
-          </header>
-          <p class="node-note">
-            在离屏 <code>div</code> 上对比
-            <code>createMarkdownStream(createSmothDomHandler(root))</code
-            >（<code>Text.appendData</code>）
-            与 <code>smd.parser(smd.default_renderer(root))</code>。
-          </p>
-          <div id="dom-result" class="bench-result">
-            <p class="placeholder">点击「开始测量」后显示结果。</p>
+        <section class="bench-block">
+          <div class="bench-block-head">
+            <h2>2. 流式解析 vs streaming-markdown</h2>
+            <span class="muted">4 / 8 / 16 字符分片：纯事件流、HTML 端到端与主线程离屏 DOM</span>
           </div>
-        </article>
+          <div id="stream-result" class="table-wrap"></div>
+        </section>
 
-        <article class="bench-card bench-card--wide">
-          <header class="bench-card-head">
-            <div>
-              <span class="node-kind node-kind--gfm">reparse</span>
-              <h2>无增量接口对手：commonmark 逐片重解析</h2>
-            </div>
-            <span class="muted">固定 10 KB</span>
-          </header>
-          <p class="node-note">
-            无原生增量接口的解析器在 AI 流式场景只能每片重解析累积全文；对比
-            <code>createMarkdownEngine</code> 增量节点树引擎。
-          </p>
-          <div id="reparse-result" class="bench-result">
-            <p class="placeholder">点击「开始测量」后显示结果。</p>
+        <section class="bench-block">
+          <div class="bench-block-head">
+            <h2>3. 增量引擎 vs commonmark 逐片重解析</h2>
+            <span class="muted">固定 10 KB，模拟无增量接口解析器的流式重解析开销</span>
           </div>
-        </article>
-
-        <article class="bench-card bench-card--wide bench-why">
-          <header class="bench-card-head">
-            <div>
-              <span class="node-kind node-kind--extension">architecture</span>
-              <h2>双雄对决与双层流式架构</h2>
-            </div>
-          </header>
-          <p>
-            <strong>性能绝对优先于体积。</strong>
-            <code>smoth-mark</code> 将流式能力拆成两层，分别对应“极速直出”和“可复用节点树”两种需求：
-          </p>
-          <div class="bench-why-grid">
-            <div>
-              <h3>事件流层：createMarkdownStream</h3>
-              <ul>
-                <li>零分配单遍乐观 push 状态机，直接对标 <code>streaming-markdown</code></li>
-                <li>用定长 TypedArray 栈 + 数字 token 枚举，规避高频临时对象分配</li>
-                <li>覆盖 GFM 表格/任务列表/删除线、数学公式、HTML 与自定义容器</li>
-                <li>适合聊天消息直出 HTML 字符串或原生 DOM（<code>Text.appendData</code>）</li>
-              </ul>
-            </div>
-            <div>
-              <h3>引擎层：createMarkdownEngine / parseMarkdown</h3>
-              <ul>
-                <li>
-                  全量入口 <code>parseMarkdown</code> 开启全扩展直接对抗 <code>commonmark</code>
-                </li>
-                <li>
-                  流式引擎保留稳定 <code>id</code> / <code>version</code> /
-                  <code>closed</code> 与闭合冻结
-                </li>
-                <li>增量更新仅重算活跃块，供 Vue、React 等框架安全 memo 与局部渲染</li>
-                <li>长活跃块保持线性增长，杜绝逐片全量重解析的二次方退化</li>
-              </ul>
-            </div>
-          </div>
-        </article>
+          <div id="reparse-result" class="table-wrap"></div>
+        </section>
       </section>
     </main>
 

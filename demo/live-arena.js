@@ -1,39 +1,81 @@
 /**
- * 实景 AI 回复流 · 4 路真实解析与输出对比控制器。
+ * 实景 AI 回复流 · 单舞台顺序独占对比控制器。
  *
- * 在浏览器可见 DOM 中并行运行：
- * 1. smoth-mark · createMarkdownStream（原生 DOM Text.appendData 直写）
- * 2. streaming-markdown（smd.default_renderer 原生 DOM 直写）
- * 3. smoth-mark · createMarkdownEngine（全扩展增量节点树 + 顶层块 id 复用）
- * 4. commonmark（每帧/每批合批全量重解析 + innerHTML 整树重建）
+ * 一次只实例化并挂载一个库到唯一舞台，按顺序逐库跑完完整 AI 流：
+ *   当前库独占运行 → 采集指标与 HTML 快照 → destroy 释放 DOM/Worker → 冷却 400ms → 下一个库
+ * 彻底避免多库同帧并发互抢 CPU、布局与 GC。
  */
 
 import * as commonmark from 'commonmark'
 import * as smd from 'streaming-markdown'
-import { createSmothDomHandler, escapeHtml } from '../benchmarks/html-render.ts'
+import { escapeHtml } from '../benchmarks/html-render.ts'
 import { formatDuration } from '../benchmarks/timing.ts'
 import {
   container,
   createMarkdownEngine,
-  createMarkdownStream,
+  createStreamCoalescer,
   gfm,
   html,
   math,
 } from '../src/index.ts'
 import { createAiStreamCorpus, splitAiChunks } from './ai-corpus.js'
 import { createChatStreamRenderer } from './chat-renderer.js'
+import { createCssCodeHighlighter } from './css-highlighter.js'
 import { htmlRenderer } from './renderer.js'
+import { createStreamVirtualizer } from './stream-virtualizer.js'
+import { FRAME_BUDGET_MS, percentile } from './virtual-core.js'
+import { createWorkerClient } from './worker-client.js'
 
 const extensions = [gfm(), math(), html(), container()]
 
+const COOLDOWN_MS = 400
+
 const CADENCES = {
-  'ai-normal': { label: '真实 AI 流 · 常规', chunksPerFrame: 2 },
-  'ai-fast': { label: '真实 AI 流 · 高速', chunksPerFrame: 6 },
-  stress: { label: '高压竞速', chunksPerFrame: 32 },
-  burst: { label: '全速直跑', chunksPerFrame: 64 },
+  'ai-normal': { label: '常规 AI 流（2 片/帧）', chunksPerFrame: 2 },
+  'ai-fast': { label: '高速 AI 流（6 片/帧）', chunksPerFrame: 6 },
+  'ultra-500': { label: '极速 500 tok/s', charsPerSecond: 2000 },
+  stress: { label: '高压竞速（32 片/帧）', chunksPerFrame: 32 },
+  burst: { label: '全速直跑（64 片/帧）', chunksPerFrame: 64 },
 }
 
-const FRAME_BUDGET_MS = 16.7
+const FRAME_STRATEGY_PATCHES = {
+  adaptive: { mode: 'adaptive', minIntervalMs: 16, maxIntervalMs: 50 },
+  16: { mode: 'fixed', intervalMs: 16 },
+  50: { mode: 'fixed', intervalMs: 50 },
+  200: { mode: 'fixed', intervalMs: 200 },
+  1000: { mode: 'fixed', intervalMs: 1000 },
+}
+
+const LANE_DEFS = [
+  {
+    id: 'smoth-stream',
+    title: 'smoth-mark · stream',
+    tag: '零 AST 虚拟化',
+    isSmoth: true,
+    isVirtualized: true,
+  },
+  {
+    id: 'smoth-engine',
+    title: 'smoth-mark · engine',
+    tag: 'Patch 增量 + 虚拟化',
+    isSmoth: true,
+    isVirtualized: true,
+  },
+  {
+    id: 'smd',
+    title: 'streaming-markdown',
+    tag: '原生 DOM 直写',
+    isSmoth: false,
+    isVirtualized: false,
+  },
+  {
+    id: 'commonmark',
+    title: 'commonmark',
+    tag: '帧合批全量重建',
+    isSmoth: false,
+    isVirtualized: false,
+  },
+]
 
 const BLOCK_TAG_BREAK =
   /<\/(?:p|h[1-6]|li|ul|ol|blockquote|pre|tr|table|div|section|figure|details|summary|equation-block)>|<hr\s*\/?>|<br\s*\/?>/gi
@@ -44,227 +86,302 @@ function formatHtmlForView(raw) {
 }
 
 function formatBytes(bytes) {
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${bytes} B`
+  return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`
 }
 
-function createCmLane(mountEl) {
-  const parser = new commonmark.Parser()
-  const renderer = new commonmark.HtmlRenderer()
-  let buffer = ''
-  let rebuilds = 0
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
+function nextFrames(count = 2) {
+  return new Promise((resolve) => {
+    let remaining = count
+    const tick = () => {
+      remaining--
+      if (remaining <= 0) resolve()
+      else requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+// ---------- 各库独立适配器（按需创建，跑完彻底 destroy） ----------
+
+function createBasicMetrics() {
   return {
-    id: 'commonmark',
-    title: 'commonmark',
-    subtitle: '帧级合批全量重解析 · innerHTML',
-    modeLabel: '整树重建',
     totalMs: 0,
     peakFrameMs: 0,
-    reset() {
-      buffer = ''
-      rebuilds = 0
-      this.totalMs = 0
-      this.peakFrameMs = 0
-      mountEl.innerHTML = ''
-    },
-    writeBatch(batch) {
-      for (let i = 0; i < batch.length; i++) buffer += batch[i]
-      const started = performance.now()
-      mountEl.innerHTML = renderer.render(parser.parse(buffer))
-      const elapsed = performance.now() - started
-      rebuilds++
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
-    },
-    finish() {
-      if (buffer.length === 0) return
-      const started = performance.now()
-      mountEl.innerHTML = renderer.render(parser.parse(buffer))
-      const elapsed = performance.now() - started
-      rebuilds++
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
-    },
-    statText() {
-      return `重建 ${rebuilds} 次`
-    },
-    getFullHtml() {
-      return mountEl.innerHTML
-    },
-    mountEl,
+    droppedFrames: 0,
+    commitFrames: 0,
+    inputChunks: 0,
+    mainParseMs: 0,
+    workerParseMs: 0,
+    frameTimes: [],
   }
 }
 
-function createSmothStreamLane(mountEl) {
-  let stream = null
-  let writes = 0
-
-  return {
-    id: 'smoth-stream',
-    title: 'smoth-mark · stream',
-    subtitle: 'createMarkdownStream · Text.appendData 直写',
-    modeLabel: 'DOM 直写',
-    totalMs: 0,
-    peakFrameMs: 0,
-    reset() {
-      writes = 0
-      this.totalMs = 0
-      this.peakFrameMs = 0
-      mountEl.innerHTML = ''
-      stream = createMarkdownStream(createSmothDomHandler(mountEl))
-    },
-    writeBatch(batch) {
-      const started = performance.now()
-      for (let i = 0; i < batch.length; i++) stream.write(batch[i])
-      const elapsed = performance.now() - started
-      writes += batch.length
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
-    },
-    finish() {
-      if (!stream) return
-      const started = performance.now()
-      stream.end()
-      const elapsed = performance.now() - started
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
-    },
-    statText() {
-      return `直写 ${writes} 片`
-    },
-    getFullHtml() {
-      return mountEl.innerHTML
-    },
-    mountEl,
-  }
+function recordWorkFrame(metrics, elapsed) {
+  metrics.totalMs += elapsed
+  metrics.mainParseMs += elapsed
+  metrics.frameTimes.push(elapsed)
+  if (elapsed > metrics.peakFrameMs) metrics.peakFrameMs = elapsed
+  if (elapsed > FRAME_BUDGET_MS) metrics.droppedFrames++
+  metrics.commitFrames++
 }
 
-function createSmdLane(mountEl) {
-  let parser = null
-  let writes = 0
-
-  return {
-    id: 'smd',
-    title: 'streaming-markdown',
-    subtitle: 'smd.default_renderer · 原生 DOM 直写',
-    modeLabel: 'DOM 直写',
-    totalMs: 0,
-    peakFrameMs: 0,
-    reset() {
-      writes = 0
-      this.totalMs = 0
-      this.peakFrameMs = 0
-      mountEl.innerHTML = ''
-      parser = smd.parser(smd.default_renderer(mountEl))
-    },
-    writeBatch(batch) {
-      const started = performance.now()
-      for (let i = 0; i < batch.length; i++) smd.parser_write(parser, batch[i])
-      const elapsed = performance.now() - started
-      writes += batch.length
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
-    },
-    finish() {
-      if (!parser) return
-      const started = performance.now()
-      smd.parser_end(parser)
-      const elapsed = performance.now() - started
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
-    },
-    statText() {
-      return `直写 ${writes} 片`
-    },
-    getFullHtml() {
-      return mountEl.innerHTML
-    },
-    mountEl,
+function createLaneSession(id, mountEl, scrollEl, options) {
+  if (id === 'commonmark') {
+    const parser = new commonmark.Parser()
+    const renderer = new commonmark.HtmlRenderer()
+    const metrics = createBasicMetrics()
+    let buffer = ''
+    let rebuilds = 0
+    return {
+      writeBatch(batch) {
+        for (let i = 0; i < batch.length; i++) buffer += batch[i]
+        metrics.inputChunks += batch.length
+        const start = performance.now()
+        mountEl.innerHTML = renderer.render(parser.parse(buffer))
+        recordWorkFrame(metrics, performance.now() - start)
+        rebuilds++
+      },
+      finish() {
+        if (!buffer) return
+        const start = performance.now()
+        mountEl.innerHTML = renderer.render(parser.parse(buffer))
+        recordWorkFrame(metrics, performance.now() - start)
+        rebuilds++
+      },
+      getStats: () => ({
+        ...metrics,
+        p95Ms: percentile(metrics.frameTimes, 0.95),
+        mountedBlocks: null,
+        totalBlocks: null,
+        summary: `重建 ${rebuilds} 次`,
+      }),
+      getFullHtml: () => mountEl.innerHTML,
+      destroy() {
+        buffer = ''
+        mountEl.innerHTML = ''
+      },
+    }
   }
-}
 
-function createSmothEngineLane(mountEl, scrollEl) {
-  let engine = null
-  let chatRenderer = null
+  if (id === 'smd') {
+    const metrics = createBasicMetrics()
+    let parser = smd.parser(smd.default_renderer(mountEl))
+    let writes = 0
+    return {
+      writeBatch(batch) {
+        const start = performance.now()
+        for (let i = 0; i < batch.length; i++) smd.parser_write(parser, batch[i])
+        recordWorkFrame(metrics, performance.now() - start)
+        writes += batch.length
+        metrics.inputChunks += batch.length
+      },
+      finish() {
+        if (!parser) return
+        const start = performance.now()
+        smd.parser_end(parser)
+        recordWorkFrame(metrics, performance.now() - start)
+      },
+      getStats: () => ({
+        ...metrics,
+        p95Ms: percentile(metrics.frameTimes, 0.95),
+        mountedBlocks: null,
+        totalBlocks: null,
+        summary: `直写 ${writes} 片`,
+      }),
+      getFullHtml: () => mountEl.innerHTML,
+      destroy() {
+        parser = null
+        mountEl.innerHTML = ''
+      },
+    }
+  }
 
-  return {
-    id: 'smoth-engine',
-    title: 'smoth-mark · engine',
-    subtitle: 'createMarkdownEngine · rAF 合批 · 局部直写 · 块级虚拟化',
-    modeLabel: '局部直写+虚拟化',
-    isVirtualized: true,
-    totalMs: 0,
-    peakFrameMs: 0,
-    reset() {
-      this.totalMs = 0
-      this.peakFrameMs = 0
-      engine = createMarkdownEngine({
-        extensions,
-        inlineUnclosed: 'optimistic',
-        renderer: htmlRenderer,
-      })
-      chatRenderer = createChatStreamRenderer({ engine, mountEl, scrollEl })
-      chatRenderer.reset()
+  if (id === 'smoth-stream') {
+    const highlighter = createCssCodeHighlighter({ enabled: options.highlight })
+    const virtualizer = createStreamVirtualizer({ mountEl, scrollEl, highlighter })
+    virtualizer.configure(options.strategyPatch)
+    let inputChunks = 0
+    return {
+      writeBatch(batch) {
+        inputChunks += batch.length
+        for (let i = 0; i < batch.length; i++) virtualizer.push(batch[i])
+      },
+      finish() {
+        virtualizer.end(true)
+      },
+      readMetrics: () => virtualizer.readMetrics(),
+      commitScroll: (autoScroll) => virtualizer.commitScroll(autoScroll),
+      onScroll: () => virtualizer.onScroll(),
+      getStats() {
+        const s = virtualizer.getStats()
+        return {
+          totalMs: s.totalMs,
+          peakFrameMs: s.peakFrameMs,
+          p95Ms: s.p95Ms,
+          droppedFrames: s.droppedFrames,
+          commitFrames: s.commitFrames,
+          inputChunks,
+          mainParseMs: s.parseMs,
+          workerParseMs: 0,
+          mountedBlocks: s.mountedBlocks,
+          totalBlocks: s.totalBlocks,
+          summary: `挂 ${s.mountedBlocks}/${s.totalBlocks} 块 · ${s.commitFrames} 帧`,
+        }
+      },
+      getFullHtml: () => virtualizer.getFullHtml(),
+      destroy() {
+        virtualizer.destroy()
+        highlighter.destroy()
+        mountEl.innerHTML = ''
+      },
+    }
+  }
+
+  // smoth-engine：本地或 Worker 模式
+  const highlighter = createCssCodeHighlighter({ enabled: options.highlight })
+  if (options.workerMode) {
+    const client = createWorkerClient({
+      mountEl,
+      scrollEl,
+      highlighter,
+      coalesce: options.strategyPatch,
+    })
+    return {
+      writeBatch: (batch) => client.writeBatch(batch),
+      finish: () => client.finish(),
+      readMetrics: () => client.readMetrics(),
+      commitScroll: (autoScroll) => client.commitScroll(autoScroll),
+      onScroll: () => client.onScroll(),
+      getStats() {
+        const s = client.getStats()
+        return {
+          totalMs: s.totalMs,
+          peakFrameMs: s.peakFrameMs,
+          p95Ms: s.p95Ms,
+          droppedFrames: s.droppedFrames,
+          commitFrames: s.commitFrames,
+          inputChunks: s.inputChunks,
+          mainParseMs: s.mainParseMs,
+          workerParseMs: s.workerParseMs,
+          mountedBlocks: s.mountedBlocks,
+          totalBlocks: s.totalBlocks,
+          summary: `Worker ${s.commitFrames} 帧 · 挂 ${s.mountedBlocks}/${s.totalBlocks} 块`,
+        }
+      },
+      getFullHtml: () => client.getFullHtml(),
+      destroy() {
+        client.destroy()
+        highlighter.destroy()
+        mountEl.innerHTML = ''
+      },
+    }
+  }
+
+  const metrics = createBasicMetrics()
+  const engine = createMarkdownEngine({
+    extensions,
+    inlineUnclosed: 'optimistic',
+    renderer: htmlRenderer,
+    trackPatches: true,
+  })
+  const chatRenderer = createChatStreamRenderer({ engine, mountEl, scrollEl, highlighter })
+  chatRenderer.reset()
+  let alive = true
+  const coalescer = createStreamCoalescer({
+    ...options.strategyPatch,
+    onFlush(chunk) {
+      if (!alive) return
+      const start = performance.now()
+      chatRenderer.writeFrame(chunk)
+      const elapsed = performance.now() - start
+      metrics.totalMs += elapsed
+      metrics.frameTimes.push(elapsed)
+      if (elapsed > metrics.peakFrameMs) metrics.peakFrameMs = elapsed
+      if (elapsed > FRAME_BUDGET_MS) metrics.droppedFrames++
+      metrics.commitFrames++
     },
-    writeBatch(batch) {
-      const started = performance.now()
-      const merged = batch.length === 1 ? batch[0] : batch.join('')
-      chatRenderer.writeFrame(merged)
-      const elapsed = performance.now() - started
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
-    },
-    finish() {
-      if (!chatRenderer) return
-      const started = performance.now()
+    onEnd() {
+      if (!alive) return
+      const start = performance.now()
       chatRenderer.finishFrame()
-      const elapsed = performance.now() - started
-      this.totalMs += elapsed
-      if (elapsed > this.peakFrameMs) this.peakFrameMs = elapsed
+      const elapsed = performance.now() - start
+      metrics.totalMs += elapsed
+      metrics.frameTimes.push(elapsed)
+      if (elapsed > metrics.peakFrameMs) metrics.peakFrameMs = elapsed
+      if (elapsed > FRAME_BUDGET_MS) metrics.droppedFrames++
+      metrics.commitFrames++
     },
-    readMetrics() {
-      if (chatRenderer) chatRenderer.readMetrics()
+  })
+  return {
+    writeBatch(batch) {
+      metrics.inputChunks += batch.length
+      for (let i = 0; i < batch.length; i++) coalescer.push(batch[i])
     },
-    commitScroll(autoScroll) {
-      if (chatRenderer) chatRenderer.commitScroll(autoScroll)
+    finish() {
+      coalescer.end(true)
     },
-    onScroll() {
-      if (chatRenderer) chatRenderer.onScroll()
-    },
-    getFullHtml() {
-      return chatRenderer ? chatRenderer.getFullHtml() : ''
-    },
+    readMetrics: () => chatRenderer.readMetrics(),
+    commitScroll: (autoScroll) => chatRenderer.commitScroll(autoScroll),
+    onScroll: () => chatRenderer.onScroll(),
     getStats() {
-      return chatRenderer ? chatRenderer.getStats() : null
-    },
-    statText() {
-      if (!chatRenderer) return '挂载 0 / 0 块'
       const s = chatRenderer.getStats()
-      return `直写 ${s.tailAppends} / 局更 ${s.partialPatches} / 挂 ${s.mountedBlocks}/${s.totalBlocks} 块`
+      return {
+        totalMs: metrics.totalMs,
+        peakFrameMs: metrics.peakFrameMs,
+        p95Ms: percentile(metrics.frameTimes, 0.95),
+        droppedFrames: metrics.droppedFrames,
+        commitFrames: metrics.commitFrames,
+        inputChunks: metrics.inputChunks,
+        mainParseMs: s.parseMs,
+        workerParseMs: 0,
+        mountedBlocks: s.mountedBlocks,
+        totalBlocks: s.totalBlocks,
+        summary: `直写 ${s.tailAppends} / 局更 ${s.partialPatches} / 挂 ${s.mountedBlocks}/${s.totalBlocks} 块`,
+      }
     },
-    mountEl,
+    getFullHtml: () => chatRenderer.getFullHtml(),
+    destroy() {
+      alive = false
+      coalescer.reset()
+      chatRenderer.destroy()
+      highlighter.destroy()
+      mountEl.innerHTML = ''
+    },
   }
 }
 
-function collectDomAudit(lane) {
-  const liveRoot = lane.mountEl
-  const liveElements = liveRoot.querySelectorAll('*').length
-  const rawHtml = lane.getFullHtml()
-  let auditRoot = liveRoot
+function collectSnapshot(def, session, mountEl) {
+  const stats = session.getStats()
+  const rawHtml = session.getFullHtml()
+  const liveElements = mountEl.querySelectorAll('*').length
+  const liveCodeSpans = mountEl.querySelectorAll('pre code span').length
+
+  let auditRoot = mountEl
   let fullElements = liveElements
-  if (lane.isVirtualized) {
-    const temp = document.createElement('template')
-    temp.innerHTML = rawHtml
-    auditRoot = temp.content
+  let fullCodeSpans = liveCodeSpans
+  if (def.isVirtualized) {
+    const template = document.createElement('template')
+    template.innerHTML = rawHtml
+    auditRoot = template.content
     fullElements = auditRoot.querySelectorAll('*').length
+    fullCodeSpans = auditRoot.querySelectorAll('pre code span').length
   }
+
   return {
+    id: def.id,
+    title: def.title,
+    isVirtualized: def.isVirtualized,
+    stats,
     rawHtml,
     htmlBytes: rawHtml.length,
-    elements: liveElements,
+    liveElements,
     fullElements,
-    isVirtualized: Boolean(lane.isVirtualized),
+    liveCodeSpans,
+    fullCodeSpans,
     headings: auditRoot.querySelectorAll('h1, h2, h3, h4, h5, h6').length,
     tables: auditRoot.querySelectorAll('table').length,
     headerCells: auditRoot.querySelectorAll('th').length,
@@ -276,63 +393,62 @@ function collectDomAudit(lane) {
   }
 }
 
-export function initLiveArena() {
+export function initLiveArena(hooks = {}) {
   const $ = (id) => document.getElementById(id)
   const scaleSelect = $('arena-scale')
   const cadenceSelect = $('arena-cadence')
+  const frameStrategySelect = $('arena-frame-strategy')
+  const workerModeCheckbox = $('arena-worker-mode')
+  const codeHighlightCheckbox = $('arena-code-highlight')
+  const autoScrollCheckbox = $('arena-autoscroll')
   const startButton = $('arena-start')
   const stopButton = $('arena-stop')
   const resetButton = $('arena-reset')
+  const statusEl = $('arena-status')
+  const corpusInfo = $('arena-corpus-info')
+  const progressBar = $('arena-progress-bar')
+  const resultsEl = $('arena-results')
+  const auditEl = $('arena-audit')
+  const stageTitleEl = $('arena-stage-title')
+  const stageMetaEl = $('arena-stage-meta')
+  const stageBody = $('arena-stage-body')
+  const stageMount = $('arena-stage-mount')
+  const stageHtml = $('arena-stage-html')
   const viewRenderButton = $('arena-view-render')
   const viewHtmlButton = $('arena-view-html')
-  const syncScrollCheckbox = $('arena-sync-scroll')
-  const autoScrollCheckbox = $('arena-autoscroll')
-  const toggleSourceButton = $('arena-toggle-source')
-  const sourceDrawer = $('arena-source-drawer')
+  const copyButton = $('arena-copy-html')
   const sourcePre = $('arena-source-pre')
-  const sourceMeta = $('arena-source-meta')
-  const corpusInfo = $('arena-corpus-info')
-  const statusEl = $('arena-status')
-  const progressBar = $('arena-progress-bar')
-  const auditEl = $('arena-audit')
+  const libCheckboxes = Array.from(document.querySelectorAll('[data-arena-lib]'))
 
-  if (!startButton || !scaleSelect || !cadenceSelect) return
-
-  const laneEntries = [
-    createSmothStreamLane($('arena-mount-smoth-stream')),
-    createSmdLane($('arena-mount-smd')),
-    createSmothEngineLane($('arena-mount-smoth-engine'), $('arena-body-smoth-engine')),
-    createCmLane($('arena-mount-commonmark')),
-  ].map((lane) => ({
-    lane,
-    panel: $(`arena-panel-${lane.id}`),
-    body: $(`arena-body-${lane.id}`),
-    htmlPre: $(`arena-html-${lane.id}`),
-    copyButton: $(`arena-copy-${lane.id}`),
-    totalEl: $(`arena-total-${lane.id}`),
-    peakEl: $(`arena-peak-${lane.id}`),
-    opsEl: $(`arena-ops-${lane.id}`),
-    sizeEl: $(`arena-size-${lane.id}`),
-  }))
+  if (!startButton || !stageBody || !stageMount) {
+    return { stop() {} }
+  }
 
   let corpus = null
   let chunks = []
   let viewMode = 'render'
   let running = false
+  let runToken = 0
   let rafId = 0
-  let cursor = 0
-  let frameIndex = 0
-  let scrollingSource = null
+  let activeSession = null
+  let activeLaneId = null
+  let activeProgress = ''
+  let previewLaneId = null
+  let results = new Map()
+  let selectedIds = LANE_DEFS.map((d) => d.id)
 
-  function setViewMode(nextMode) {
-    viewMode = nextMode
-    viewRenderButton.classList.toggle('is-active', viewMode === 'render')
-    viewHtmlButton.classList.toggle('is-active', viewMode === 'html')
-    for (const entry of laneEntries) {
-      entry.body.classList.toggle('is-html-view', viewMode === 'html')
-      if (viewMode === 'html') {
-        entry.htmlPre.textContent = formatHtmlForView(entry.lane.getFullHtml()) || '（暂无输出）'
-      }
+  function getSelectedDefs() {
+    const checked = libCheckboxes.filter((el) => el.checked).map((el) => el.dataset.arenaLib)
+    selectedIds = checked.length > 0 ? checked : LANE_DEFS.map((d) => d.id)
+    return LANE_DEFS.filter((def) => selectedIds.includes(def.id))
+  }
+
+  function currentOptions() {
+    const key = frameStrategySelect?.value || 'adaptive'
+    return {
+      strategyPatch: FRAME_STRATEGY_PATCHES[key] ?? FRAME_STRATEGY_PATCHES.adaptive,
+      workerMode: Boolean(workerModeCheckbox?.checked),
+      highlight: codeHighlightCheckbox ? Boolean(codeHighlightCheckbox.checked) : true,
     }
   }
 
@@ -340,313 +456,423 @@ export function initLiveArena() {
     const targetBytes = Number(scaleSelect.value) || 24576
     corpus = createAiStreamCorpus(targetBytes)
     chunks = splitAiChunks(corpus.text)
-    const info = `语料 ${corpus.label}（${corpus.bytes} 字节 / ${corpus.chars} 字符 / ${corpus.lines} 行 / ${corpus.chapters} 章 / ${chunks.length} 片）`
-    corpusInfo.textContent = info
-    sourceMeta.textContent = info
-    if (!sourceDrawer.hidden) {
-      sourcePre.textContent = corpus.text
+    corpusInfo.textContent = `${corpus.label} · ${corpus.bytes} B · ${chunks.length} 片`
+    if (sourcePre) sourcePre.textContent = corpus.text
+  }
+
+  function setViewMode(nextMode) {
+    viewMode = nextMode
+    viewRenderButton.classList.toggle('is-active', viewMode === 'render')
+    viewHtmlButton.classList.toggle('is-active', viewMode === 'html')
+    stageBody.classList.toggle('is-html-view', viewMode === 'html')
+    if (viewMode === 'html') {
+      const snap = previewLaneId ? results.get(previewLaneId) : null
+      const raw = activeSession ? activeSession.getFullHtml() : (snap?.rawHtml ?? '')
+      stageHtml.textContent = formatHtmlForView(raw) || '（暂无输出）'
     }
   }
 
-  function updateLaneMetrics(entry, audit) {
-    entry.totalEl.textContent = formatDuration(entry.lane.totalMs)
-    entry.peakEl.textContent = formatDuration(entry.lane.peakFrameMs)
-    entry.peakEl.classList.toggle('is-jank', entry.lane.peakFrameMs > FRAME_BUDGET_MS)
-    entry.opsEl.textContent = entry.lane.statText()
-    if (audit) {
-      entry.sizeEl.textContent = audit.isVirtualized
-        ? `${formatBytes(audit.htmlBytes)} / ${audit.elements} 挂载`
-        : `${formatBytes(audit.htmlBytes)} / ${audit.elements} 节点`
+  function showPreview(laneId) {
+    if (running) return
+    const snap = results.get(laneId)
+    if (!snap) return
+    previewLaneId = laneId
+    stageTitleEl.textContent = `${snap.title} · 输出回放`
+    stageMetaEl.textContent = `${formatDuration(snap.stats.totalMs)} · ${formatBytes(snap.htmlBytes)} · ${snap.fullElements} 节点`
+    stageMount.innerHTML = snap.rawHtml
+    stageBody.scrollTop = 0
+    if (viewMode === 'html') {
+      stageHtml.textContent = formatHtmlForView(snap.rawHtml) || '（暂无输出）'
     }
+    renderResults()
   }
 
-  function renderAudit() {
-    const audits = laneEntries.map((entry) => ({
-      entry,
-      audit: collectDomAudit(entry.lane),
-    }))
-    const fastestMs = Math.max(0.001, ...audits.map((item) => item.entry.lane.totalMs))
-    const minMs = Math.min(...audits.map((item) => item.entry.lane.totalMs))
-    const baseMs = minMs > 0 ? minMs : fastestMs
+  function renderResults() {
+    const defs = getSelectedDefs()
+    const doneSnaps = defs.map((def) => results.get(def.id)).filter(Boolean)
+    const minTotal = doneSnaps.length > 0 ? Math.min(...doneSnaps.map((s) => s.stats.totalMs)) : 0
+    const maxTotal =
+      doneSnaps.length > 0 ? Math.max(0.001, ...doneSnaps.map((s) => s.stats.totalMs)) : 1
 
-    for (const item of audits) {
-      updateLaneMetrics(item.entry, item.audit)
-      if (viewMode === 'html') {
-        item.entry.htmlPre.textContent = formatHtmlForView(item.audit.rawHtml) || '（暂无输出）'
-      }
+    const rows = defs
+      .map((def) => {
+        const snap = results.get(def.id)
+        const isCurrent = activeLaneId === def.id
+        const isSelectedPreview = !running && previewLaneId === def.id
+        const rowClass = [
+          def.isSmoth ? 'is-smoth-row' : '',
+          isCurrent ? 'is-active-row' : '',
+          isSelectedPreview ? 'is-selected-row' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+
+        if (!snap) {
+          const stateText = isCurrent
+            ? `<span class="is-running">${escapeHtml(activeProgress || '独占运行中…')}</span>`
+            : '<span class="muted">等待中</span>'
+          return `
+            <tr class="${rowClass}">
+              <td>
+                <div class="lib-cell">
+                  <strong>${escapeHtml(def.title)}</strong>
+                  <span class="muted">${escapeHtml(def.tag)}</span>
+                </div>
+              </td>
+              <td class="num">${stateText}</td>
+              <td class="num muted">—</td>
+              <td class="num muted">—</td>
+              <td class="num muted">—</td>
+              <td class="num muted">—</td>
+            </tr>
+          `
+        }
+
+        const s = snap.stats
+        const ratio = minTotal > 0 ? s.totalMs / minTotal : 1
+        const barWidth = Math.max(4, Math.round((s.totalMs / maxTotal) * 100))
+        const isBest = s.totalMs === minTotal
+        const peakJank = s.peakFrameMs > FRAME_BUDGET_MS
+        const domText = snap.isVirtualized
+          ? `${snap.liveElements} <span class="muted">/ ${snap.fullElements}</span>`
+          : `${snap.liveElements}`
+
+        return `
+          <tr class="${rowClass} is-clickable" data-preview-id="${def.id}">
+            <td>
+              <div class="lib-cell">
+                <strong>${escapeHtml(def.title)}</strong>
+                <span class="muted">${escapeHtml(s.summary)}</span>
+              </div>
+            </td>
+            <td class="num">
+              <div class="bar-metric">
+                <span class="${isBest ? 'is-best' : ''}"><strong>${formatDuration(s.totalMs)}</strong> <em>${ratio.toFixed(2)}×</em></span>
+                <div class="mini-bar"><i class="${isBest ? '' : 'is-other'}" style="width:${barWidth}%"></i></div>
+              </div>
+            </td>
+            <td class="num">${formatDuration(s.p95Ms)} / <span class="${peakJank ? 'is-jank' : 'is-best'}">${formatDuration(s.peakFrameMs)}</span></td>
+            <td class="num"><span class="${s.droppedFrames > 0 ? 'is-jank' : 'is-best'}">${s.droppedFrames}</span></td>
+            <td class="num">${domText}</td>
+            <td class="num">
+              <button class="button button-xs ${isSelectedPreview ? 'button-primary' : ''}" type="button" data-preview-btn="${def.id}">
+                ${isSelectedPreview ? '查看中' : '预览'}
+              </button>
+            </td>
+          </tr>
+        `
+      })
+      .join('')
+
+    resultsEl.innerHTML = `
+      <table class="clean-table arena-rank-table">
+        <thead>
+          <tr>
+            <th>库 / 更新策略</th>
+            <th class="num">累计耗时（相对最快）</th>
+            <th class="num">P95 / 峰值单帧</th>
+            <th class="num">掉帧 (&gt;16.7ms)</th>
+            <th class="num">实时 DOM 节点</th>
+            <th class="num">输出</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `
+
+    for (const row of resultsEl.querySelectorAll('tr[data-preview-id]')) {
+      row.addEventListener('click', () => showPreview(row.dataset.previewId))
     }
 
-    const headCols = audits.map((item) => `<th>${escapeHtml(item.entry.lane.title)}</th>`).join('')
-    const row = (label, renderCell) =>
-      `<tr><td class="arena-audit-label">${escapeHtml(label)}</td>${audits
-        .map((item) => `<td>${renderCell(item)}</td>`)
-        .join('')}</tr>`
+    renderAudit(doneSnaps)
+  }
+
+  function renderAudit(snaps) {
+    if (snaps.length === 0) {
+      auditEl.innerHTML = '<p class="placeholder">顺序运行完成后可在此展开核对语义 DOM 结构。</p>'
+      return
+    }
+    const heads = snaps.map((s) => `<th class="num">${escapeHtml(s.title)}</th>`).join('')
+    const row = (label, getter) =>
+      `<tr><td>${escapeHtml(label)}</td>${snaps.map((s) => `<td class="num">${getter(s)}</td>`).join('')}</tr>`
 
     auditEl.innerHTML = `
-      <div class="arena-audit-head">
-        <div>
-          <span class="node-kind node-kind--core">live output audit</span>
-          <h3>实景输出体检汇总（直接统计真实 DOM）</h3>
-        </div>
-        <span class="muted">基于 ${corpus.label} / ${cursor} / ${chunks.length} 片</span>
-      </div>
-      <div class="arena-audit-wrap">
-        <table class="arena-audit-table">
-          <thead>
-            <tr>
-              <th>检查项</th>
-              ${headCols}
-            </tr>
-          </thead>
-          <tbody>
-            ${row('累计耗时（相对最快）', ({ entry }) => {
-              const ratio = baseMs > 0 ? entry.lane.totalMs / baseMs : 1
-              return `<strong class="${entry.lane.totalMs === minMs ? 'is-best' : ''}">${formatDuration(entry.lane.totalMs)}</strong> <span class="muted">${ratio.toFixed(2)}×</span>`
-            })}
-            ${row('峰值单帧耗时', ({ entry }) => {
-              const jank = entry.lane.peakFrameMs > FRAME_BUDGET_MS
-              return `<span class="${jank ? 'is-jank' : 'is-best'}">${formatDuration(entry.lane.peakFrameMs)}</span>${jank ? ' <span class="muted">(掉帧)</span>' : ''}`
-            })}
-            ${row('更新策略 / 次数', ({ entry }) => escapeHtml(entry.lane.statText()))}
-            ${row('HTML 体积 / 实时节点', ({ audit }) =>
-              audit.isVirtualized
-                ? `${formatBytes(audit.htmlBytes)} / ${audit.elements} 挂载 (${audit.fullElements} 全量)`
-                : `${formatBytes(audit.htmlBytes)} / ${audit.elements}`,
-            )}
-            ${row('标题 (h1–h6)', ({ audit }) => String(audit.headings))}
-            ${row('表格 / 表头单元格', ({ audit }) => `${audit.tables} / ${audit.headerCells}`)}
-            ${row('任务复选框', ({ audit }) => String(audit.checkboxes))}
-            ${row('代码块 (pre code)', ({ audit }) => String(audit.codeBlocks))}
-            ${row('数学公式节点', ({ audit }) => String(audit.mathNodes))}
-            ${row('自定义容器节点', ({ audit }) => String(audit.containers))}
-            ${row('删除线 (del)', ({ audit }) => String(audit.strikes))}
-          </tbody>
-        </table>
-      </div>
+      <table class="clean-table">
+        <thead>
+          <tr><th>核验项</th>${heads}</tr>
+        </thead>
+        <tbody>
+          ${row('提交帧数 / 合并比', (s) => {
+            const c = s.stats.commitFrames
+            const r = c > 0 ? (s.stats.inputChunks / c).toFixed(1) : '0'
+            return `${c} 帧 (${r}×)`
+          })}
+          ${row('解析耗时（主线程 / Worker）', (s) => `${formatDuration(s.stats.mainParseMs)} / ${formatDuration(s.stats.workerParseMs)}`)}
+          ${row('HTML 体积', (s) => formatBytes(s.htmlBytes))}
+          ${row('代码块内 <span>（应为 0）', (s) => `<span class="${s.fullCodeSpans === 0 ? 'is-best' : 'is-jank'}">${s.liveCodeSpans} / ${s.fullCodeSpans}</span>`)}
+          ${row('标题 (h1–h6)', (s) => String(s.headings))}
+          ${row('表格 / 表头', (s) => `${s.tables} / ${s.headerCells}`)}
+          ${row('任务复选框', (s) => String(s.checkboxes))}
+          ${row('代码块 (pre code)', (s) => String(s.codeBlocks))}
+          ${row('数学公式 / 容器 / 删除线', (s) => `${s.mathNodes} / ${s.containers} / ${s.strikes}`)}
+        </tbody>
+      </table>
     `
   }
 
-  function resetArena() {
+  function setControlsDisabled(disabled) {
+    startButton.disabled = disabled
+    stopButton.disabled = !disabled
+    scaleSelect.disabled = disabled
+    cadenceSelect.disabled = disabled
+    if (frameStrategySelect) frameStrategySelect.disabled = disabled
+    if (workerModeCheckbox) workerModeCheckbox.disabled = disabled
+    for (const box of libCheckboxes) box.disabled = disabled
+  }
+
+  function cleanupActive() {
     if (rafId) {
       cancelAnimationFrame(rafId)
       rafId = 0
     }
-    running = false
-    cursor = 0
-    frameIndex = 0
-    startButton.disabled = false
-    stopButton.disabled = true
-    scaleSelect.disabled = false
-    progressBar.style.width = '0%'
-    for (const entry of laneEntries) {
-      entry.lane.reset()
-      entry.totalEl.textContent = '0.00 µs'
-      entry.peakEl.textContent = '0.00 µs'
-      entry.peakEl.classList.remove('is-jank')
-      entry.opsEl.textContent = entry.lane.statText()
-      entry.sizeEl.textContent = '—'
-      entry.htmlPre.textContent = ''
-      entry.body.scrollTop = 0
-      entry.panel.classList.remove('is-streaming')
+    if (activeSession) {
+      activeSession.destroy()
+      activeSession = null
     }
-    auditEl.innerHTML =
-      '<p class="placeholder">点击「开始实景对比」完成一轮流式解析后，将直接对 4 个面板的真实 DOM 输出做结构与耗时体检。</p>'
-    statusEl.textContent = '就绪'
+    stageMount.innerHTML = ''
+    stageBody.scrollTop = 0
   }
 
-  function finishArena(stopped) {
-    if (rafId) {
-      cancelAnimationFrame(rafId)
-      rafId = 0
-    }
-    if (!stopped) {
-      // Phase 1 写：结束全部流
-      for (let i = 0; i < laneEntries.length; i++) {
-        laneEntries[i].lane.finish()
+  function runSingleLane(def, index, total, token) {
+    return new Promise((resolve, reject) => {
+      if (token !== runToken) {
+        reject(new Error('cancelled'))
+        return
       }
-      // Phase 2 读：统一读取几何与闭合块高度
-      const scrollHeights = laneEntries.map((entry) => {
-        if (entry.lane.readMetrics) entry.lane.readMetrics()
-        return entry.body.scrollHeight
-      })
-      // Phase 3 写：统一贴底与进度条
-      const shouldAutoScroll = autoScrollCheckbox.checked && viewMode === 'render'
-      if (shouldAutoScroll) {
-        for (let i = 0; i < laneEntries.length; i++) {
-          const entry = laneEntries[i]
-          if (entry.lane.commitScroll) entry.lane.commitScroll(true)
-          else entry.body.scrollTop = scrollHeights[i]
+      stageMount.innerHTML = ''
+      stageBody.scrollTop = 0
+      const session = createLaneSession(def.id, stageMount, stageBody, currentOptions())
+      activeSession = session
+      activeLaneId = def.id
+      activeProgress = '0%'
+      stageTitleEl.textContent = `[${index + 1}/${total}] 独占运行：${def.title}`
+      stageMetaEl.textContent = def.tag
+      renderResults()
+
+      const cadence = CADENCES[cadenceSelect.value] ?? CADENCES['ai-fast']
+      let cursor = 0
+      let ultraLastTime = performance.now()
+      let ultraCharBudget = 0
+      let uiTick = 0
+
+      const step = () => {
+        if (token !== runToken) {
+          reject(new Error('cancelled'))
+          return
         }
-      }
-      progressBar.style.width = '100%'
-    }
-    running = false
-    startButton.disabled = false
-    stopButton.disabled = true
-    scaleSelect.disabled = false
-    for (const entry of laneEntries) {
-      entry.panel.classList.remove('is-streaming')
-    }
-    renderAudit()
-    statusEl.textContent = stopped
-      ? `已停止 · ${cursor} / ${chunks.length} 片`
-      : `对比完成 · ${corpus.label} / ${chunks.length} 片`
-  }
+        rafId = 0
 
-  function stepFrame() {
-    if (!running) return
-    const cadence = CADENCES[cadenceSelect.value] ?? CADENCES['ai-fast']
-    const end = Math.min(chunks.length, cursor + cadence.chunksPerFrame)
-    const batch = chunks.slice(cursor, end)
-    cursor = end
-
-    // Phase 1（写阶段）：轮转执行 4 路解析与 DOM 写入，再统一写指标与进度条。
-    const count = laneEntries.length
-    for (let offset = 0; offset < count; offset++) {
-      const entry = laneEntries[(frameIndex + offset) % count]
-      entry.lane.writeBatch(batch)
-    }
-    frameIndex++
-    for (let i = 0; i < count; i++) updateLaneMetrics(laneEntries[i])
-
-    const percent = chunks.length > 0 ? (cursor / chunks.length) * 100 : 100
-    progressBar.style.width = `${percent}%`
-    statusEl.textContent = `${cadence.label} · ${cursor} / ${chunks.length} 片`
-
-    // Phase 2（读阶段）：批量读所有面板几何尺寸及新闭合块 offsetHeight，杜绝 Forced Reflow。
-    const shouldAutoScroll = autoScrollCheckbox.checked && viewMode === 'render'
-    const scrollHeights = shouldAutoScroll ? Array.from({ length: count }, () => 0) : null
-    for (let i = 0; i < count; i++) {
-      const entry = laneEntries[i]
-      if (entry.lane.readMetrics) entry.lane.readMetrics()
-      if (scrollHeights !== null) scrollHeights[i] = entry.body.scrollHeight
-    }
-
-    // Phase 3（贴底写）：统一写 scrollTop 并同步虚拟化缓存视口。
-    if (shouldAutoScroll) {
-      for (let i = 0; i < count; i++) {
-        const entry = laneEntries[i]
-        if (entry.lane.commitScroll) entry.lane.commitScroll(true)
-        else entry.body.scrollTop = scrollHeights[i]
-      }
-    }
-
-    if (cursor >= chunks.length) {
-      finishArena(false)
-      return
-    }
-    rafId = requestAnimationFrame(stepFrame)
-  }
-
-  function startArena() {
-    if (running) return
-    updateCorpus()
-    resetArena()
-    running = true
-    startButton.disabled = true
-    stopButton.disabled = false
-    scaleSelect.disabled = true
-    for (const entry of laneEntries) {
-      entry.panel.classList.add('is-streaming')
-    }
-    statusEl.textContent = `启动实景对比 · ${corpus.label}`
-    rafId = requestAnimationFrame(stepFrame)
-  }
-
-  // 同步滚动与虚拟化恢复：通过 rAF 节流并严格读写分离，避免 scroll 回调内 Forced Reflow。
-  let scrollRafId = 0
-  let pendingScrollSource = null
-  for (const source of laneEntries) {
-    source.body.addEventListener(
-      'scroll',
-      () => {
-        if (source.lane.onScroll) {
-          pendingScrollSource = pendingScrollSource ?? source
+        let batch
+        if (cadence.charsPerSecond !== undefined) {
+          const now = performance.now()
+          const elapsed = Math.max(0, now - ultraLastTime)
+          ultraLastTime = now
+          ultraCharBudget += (elapsed / 1000) * cadence.charsPerSecond
+          batch = []
+          while (cursor < chunks.length) {
+            const chunk = chunks[cursor]
+            if (ultraCharBudget < chunk.length) break
+            ultraCharBudget -= chunk.length
+            batch.push(chunk)
+            cursor++
+          }
+        } else {
+          const end = Math.min(chunks.length, cursor + cadence.chunksPerFrame)
+          batch = chunks.slice(cursor, end)
+          cursor = end
         }
-        if (
-          syncScrollCheckbox.checked &&
-          !(running && autoScrollCheckbox.checked && viewMode === 'render') &&
-          (scrollingSource === null || scrollingSource === source)
-        ) {
-          pendingScrollSource = source
+
+        if (batch.length > 0) {
+          session.writeBatch(batch)
         }
-        if (scrollRafId || pendingScrollSource === null) return
-        scrollRafId = requestAnimationFrame(() => {
-          scrollRafId = 0
-          const active = pendingScrollSource
-          pendingScrollSource = null
-          if (!active) return
 
-          // 读阶段：先统一读源和全部目标的滚动几何。
-          const shouldSync =
-            syncScrollCheckbox.checked &&
-            !(running && autoScrollCheckbox.checked && viewMode === 'render') &&
-            (scrollingSource === null || scrollingSource === active)
-          const srcMax = shouldSync ? active.body.scrollHeight - active.body.clientHeight : 0
-          const ratio = shouldSync && srcMax > 0 ? active.body.scrollTop / srcMax : -1
-          const targetMaxes =
-            ratio >= 0
-              ? laneEntries.map((target) => target.body.scrollHeight - target.body.clientHeight)
-              : null
+        const shouldAutoScroll = autoScrollCheckbox?.checked && viewMode === 'render'
+        if (session.readMetrics) session.readMetrics()
+        const scrollHeight = shouldAutoScroll ? stageBody.scrollHeight : 0
+        if (shouldAutoScroll) {
+          if (session.commitScroll) session.commitScroll(true)
+          else stageBody.scrollTop = scrollHeight
+        }
 
-          // 写阶段：同步 scrollTop 并刷新虚拟化窗口。
-          if (targetMaxes !== null) {
-            scrollingSource = active
-            for (let i = 0; i < laneEntries.length; i++) {
-              const target = laneEntries[i]
-              if (target === active) continue
-              if (targetMaxes[i] > 0) target.body.scrollTop = ratio * targetMaxes[i]
-            }
-            requestAnimationFrame(() => {
-              scrollingSource = null
+        uiTick++
+        const laneRatio = chunks.length > 0 ? cursor / chunks.length : 1
+        const overallPercent = ((index + laneRatio) / total) * 100
+        progressBar.style.width = `${overallPercent.toFixed(1)}%`
+        if (uiTick % 4 === 0 || cursor >= chunks.length) {
+          const pct = Math.round(laneRatio * 100)
+          activeProgress = `${pct}%`
+          statusEl.textContent = `[${index + 1}/${total}] 独占运行 ${def.title} · ${pct}%（${cursor}/${chunks.length} 片）`
+        }
+
+        if (cursor >= chunks.length) {
+          Promise.resolve(session.finish())
+            .then(async () => {
+              if (token !== runToken) return
+              if (session.readMetrics) session.readMetrics()
+              if (shouldAutoScroll) {
+                if (session.commitScroll) session.commitScroll(true)
+                else stageBody.scrollTop = stageBody.scrollHeight
+              }
+              await nextFrames(1)
+              if (token !== runToken) return
+              const snapshot = collectSnapshot(def, session, stageMount)
+              resolve(snapshot)
             })
-          }
-          for (let i = 0; i < laneEntries.length; i++) {
-            if (laneEntries[i].lane.onScroll) laneEntries[i].lane.onScroll()
-          }
-        })
-      },
-      { passive: true },
-    )
-
-    source.copyButton.addEventListener('click', async () => {
-      const content = source.lane.getFullHtml()
-      try {
-        await navigator.clipboard.writeText(content)
-        source.copyButton.textContent = '已复制'
-      } catch {
-        source.copyButton.textContent = '复制失败'
+            .catch(reject)
+          return
+        }
+        rafId = requestAnimationFrame(step)
       }
-      setTimeout(() => {
-        source.copyButton.textContent = '复制 HTML'
-      }, 1200)
+
+      rafId = requestAnimationFrame(step)
     })
   }
 
-  startButton.addEventListener('click', startArena)
+  function stop(reason = '已停止') {
+    runToken++
+    cleanupActive()
+    running = false
+    activeLaneId = null
+    activeProgress = ''
+    setControlsDisabled(false)
+    statusEl.textContent = reason
+    renderResults()
+  }
+
+  function reset() {
+    runToken++
+    cleanupActive()
+    running = false
+    activeLaneId = null
+    activeProgress = ''
+    previewLaneId = null
+    results = new Map()
+    setControlsDisabled(false)
+    progressBar.style.width = '0%'
+    stageTitleEl.textContent = '独占渲染舞台'
+    stageMetaEl.textContent = '点击「开始顺序运行」后，将逐个库独占 CPU 与主线程进行测试'
+    stageHtml.textContent = ''
+    statusEl.textContent = '就绪'
+    renderResults()
+  }
+
+  async function start() {
+    if (running) return
+    hooks.onBeforeStart?.()
+    updateCorpus()
+    reset()
+
+    const defs = getSelectedDefs()
+    running = true
+    const token = ++runToken
+    setControlsDisabled(true)
+
+    try {
+      for (let i = 0; i < defs.length; i++) {
+        if (token !== runToken) return
+        const def = defs[i]
+        if (i > 0) {
+          statusEl.textContent = `[${i}/${defs.length}] 冷却 ${COOLDOWN_MS} ms，等待浏览器 GC 与排版空闲…`
+          stageTitleEl.textContent = `冷却中（准备下一个：${def.title}）`
+          stageMetaEl.textContent = '已清空上一库 DOM 与后台 Worker'
+          await nextFrames(2)
+          await sleep(COOLDOWN_MS)
+          if (token !== runToken) return
+        }
+
+        const snapshot = await runSingleLane(def, i, defs.length, token)
+        if (token !== runToken) return
+        results.set(def.id, snapshot)
+        cleanupActive()
+        activeLaneId = null
+        activeProgress = ''
+        renderResults()
+      }
+
+      running = false
+      setControlsDisabled(false)
+      progressBar.style.width = '100%'
+      statusEl.textContent = `顺序对比完成（共 ${defs.length} 个库，已隔离运行）`
+
+      // 跑完后自动在舞台预览最快的库，便于立刻查看输出效果。
+      const fastest = [...results.values()].sort((a, b) => a.stats.totalMs - b.stats.totalMs)[0]
+      if (fastest) showPreview(fastest.id)
+    } catch (error) {
+      if (token !== runToken) return
+      stop(`运行异常：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  // 舞台滚动时通知当前虚拟化器更新窗口
+  let scrollRafId = 0
+  stageBody.addEventListener(
+    'scroll',
+    () => {
+      if (!activeSession?.onScroll || scrollRafId) return
+      scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = 0
+        activeSession?.onScroll?.()
+      })
+    },
+    { passive: true },
+  )
+
+  copyButton?.addEventListener('click', async () => {
+    const snap = previewLaneId ? results.get(previewLaneId) : null
+    const content = activeSession ? activeSession.getFullHtml() : (snap?.rawHtml ?? '')
+    if (!content) return
+    try {
+      await navigator.clipboard.writeText(content)
+      copyButton.textContent = '已复制'
+    } catch {
+      copyButton.textContent = '复制失败'
+    }
+    setTimeout(() => {
+      copyButton.textContent = '复制 HTML'
+    }, 1200)
+  })
+
+  startButton.addEventListener('click', () => void start())
   stopButton.addEventListener('click', () => {
-    if (running) finishArena(true)
+    if (running) stop('已手动停止')
   })
   resetButton.addEventListener('click', () => {
     updateCorpus()
-    resetArena()
+    reset()
   })
   scaleSelect.addEventListener('change', () => {
     if (running) return
     updateCorpus()
-    resetArena()
+    reset()
   })
-  viewRenderButton.addEventListener('click', () => setViewMode('render'))
-  viewHtmlButton.addEventListener('click', () => setViewMode('html'))
-  toggleSourceButton.addEventListener('click', () => {
-    const nextHidden = !sourceDrawer.hidden
-    sourceDrawer.hidden = nextHidden
-    toggleSourceButton.textContent = nextHidden ? '查看原始 Markdown' : '收起原始 Markdown'
-    if (!nextHidden && corpus) {
-      sourcePre.textContent = corpus.text
-    }
-  })
+  for (const box of libCheckboxes) {
+    box.addEventListener('change', () => {
+      if (running) return
+      // 至少保留一个选中项
+      if (!libCheckboxes.some((item) => item.checked)) box.checked = true
+      renderResults()
+    })
+  }
+  viewRenderButton?.addEventListener('click', () => setViewMode('render'))
+  viewHtmlButton?.addEventListener('click', () => setViewMode('html'))
 
   updateCorpus()
-  resetArena()
+  reset()
+
+  return {
+    isRunning: () => running,
+    stop: () => {
+      if (running) stop('已暂停（切换至其他测试）')
+    },
+  }
 }
