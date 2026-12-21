@@ -32,7 +32,7 @@ export interface ContainerRule {
 interface ResolvedContainerRule {
   delimiter: string
   validateName: (name: string) => boolean
-  extractParams: (tokens: readonly string[]) => Record<string, string> | null
+  extractParams: ((tokens: readonly string[]) => Record<string, string> | null) | null
 }
 
 interface ContainerFence {
@@ -42,6 +42,7 @@ interface ContainerFence {
 
 interface ContainerOpening {
   name: string
+  title: string | null
   params: Record<string, string>
 }
 
@@ -68,7 +69,7 @@ export function container(rule: ContainerRule = {}): ParserExtension {
     delimiter:
       rule.delimiter === undefined || rule.delimiter === '' ? DEFAULT_DELIMITER : rule.delimiter,
     validateName: rule.validateName ?? ((name) => DEFAULT_NAME.test(name)),
-    extractParams: rule.extractParams ?? defaultExtractParams,
+    extractParams: rule.extractParams ?? null,
   }
   const block: BlockExtension = {
     triggers: resolved.delimiter.charAt(0),
@@ -99,6 +100,7 @@ function parseContainer(
     closed: false,
     type: 'container',
     name: opening.name,
+    title: opening.title,
     params: opening.params,
     children: [],
   }
@@ -234,14 +236,93 @@ function matchOpening(
   const fence = matchContainerFence(source, start, end, rule.delimiter)
   if (fence === null || fence.payload === null) return null
 
-  const tokens = tokenize(fence.payload)
-  if (tokens === null || tokens.length === 0) return null
-  const name = tokens[0]
+  const payload = fence.payload
+  let nameEnd = 0
+  while (nameEnd < payload.length && !isSpaceOrTab(payload.charCodeAt(nameEnd))) nameEnd++
+  if (nameEnd === 0) return null
+  const name = payload.slice(0, nameEnd)
   if (!rule.validateName(name)) return null
 
-  const params = rule.extractParams(tokens.slice(1))
-  if (params === null) return null
-  return { name, params }
+  let restStart = nameEnd
+  while (restStart < payload.length && isSpaceOrTab(payload.charCodeAt(restStart))) restStart++
+  const rest = restStart < payload.length ? payload.slice(restStart) : ''
+
+  if (rule.extractParams !== null) {
+    const tokens = rest === '' ? [] : tokenize(rest)
+    if (tokens === null) return null
+    const params = rule.extractParams(tokens)
+    if (params === null) return null
+    return { name, title: null, params }
+  }
+
+  if (rest === '') return { name, title: null, params: {} }
+  const { params, title } = parseDefaultParamsAndTitle(rest)
+  return { name, title, params }
+}
+
+/** 从载荷尾部依次读取前导 `key=value` 参数，遇到首个非参数片段即视为自由标题。 */
+function parseDefaultParamsAndTitle(rest: string): {
+  params: Record<string, string>
+  title: string | null
+} {
+  const entries: [string, string][] = []
+  let cursor = 0
+  const length = rest.length
+
+  while (cursor < length) {
+    const paramStart = cursor
+    let keyEnd = cursor
+    while (keyEnd < length) {
+      const code = rest.charCodeAt(keyEnd)
+      if (code === 61 /* = */ || isSpaceOrTab(code)) break
+      keyEnd++
+    }
+    if (keyEnd <= paramStart || keyEnd >= length || rest.charCodeAt(keyEnd) !== 61) break
+    const key = rest.slice(paramStart, keyEnd)
+    if (!PARAM_KEY.test(key)) break
+
+    const valueStart = keyEnd + 1
+    let value: string
+    if (
+      valueStart < length &&
+      (rest.charCodeAt(valueStart) === CHAR_DOUBLE_QUOTE ||
+        rest.charCodeAt(valueStart) === CHAR_SINGLE_QUOTE)
+    ) {
+      const quote = rest[valueStart]!
+      const closeQuote = rest.indexOf(quote, valueStart + 1)
+      if (
+        closeQuote < 0 ||
+        (closeQuote + 1 < length && !isSpaceOrTab(rest.charCodeAt(closeQuote + 1)))
+      ) {
+        break
+      }
+      value = rest.slice(valueStart + 1, closeQuote)
+      cursor = closeQuote + 1
+    } else {
+      let valueEnd = valueStart
+      let hasQuote = false
+      while (valueEnd < length) {
+        const code = rest.charCodeAt(valueEnd)
+        if (isSpaceOrTab(code)) break
+        if (code === CHAR_DOUBLE_QUOTE || code === CHAR_SINGLE_QUOTE) {
+          hasQuote = true
+          break
+        }
+        valueEnd++
+      }
+      if (hasQuote) break
+      value = rest.slice(valueStart, valueEnd)
+      cursor = valueEnd
+    }
+
+    entries.push([key, value])
+    while (cursor < length && isSpaceOrTab(rest.charCodeAt(cursor))) cursor++
+  }
+
+  return {
+    params: entries.length === 0 ? {} : Object.fromEntries(entries),
+    title: cursor < length ? rest.slice(cursor) : null,
+  }
 }
 
 function matchContainerFence(
@@ -288,33 +369,4 @@ function tokenize(payload: string): string[] | null {
   if (quote !== 0) return null
   if (current !== '') tokens.push(current)
   return tokens
-}
-
-function defaultExtractParams(tokens: readonly string[]): Record<string, string> | null {
-  const entries: [string, string][] = []
-  for (const token of tokens) {
-    const equals = token.indexOf('=')
-    if (equals <= 0) return null
-    const key = token.slice(0, equals)
-    if (!PARAM_KEY.test(key)) return null
-    const value = unquote(token.slice(equals + 1))
-    if (value === null) return null
-    entries.push([key, value])
-  }
-  return Object.fromEntries(entries)
-}
-
-/** 去掉成对包裹的引号；引号不配对时返回 null。 */
-function unquote(value: string): string | null {
-  if (value.length >= 2) {
-    const first = value.charCodeAt(0)
-    if (
-      (first === CHAR_DOUBLE_QUOTE || first === CHAR_SINGLE_QUOTE) &&
-      value.charCodeAt(value.length - 1) === first
-    ) {
-      return value.slice(1, -1)
-    }
-  }
-  if (value.indexOf('"') >= 0 || value.indexOf("'") >= 0) return null
-  return value
 }

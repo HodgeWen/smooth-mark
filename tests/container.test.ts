@@ -27,13 +27,35 @@ describe('自定义容器语法', () => {
       {
         type: 'container',
         name: 'note',
+        title: null,
         params: { title: 'Hello world', level: '2', empty: '' },
         closed: true,
         children: [paragraph('body')],
       },
     ])
     expect(blocks('::: note\n')).toMatchObject([
-      { type: 'container', name: 'note', params: {}, closed: true, children: [] },
+      { type: 'container', name: 'note', title: null, params: {}, closed: true, children: [] },
+    ])
+  })
+
+  it('默认支持自由标题与前导 key=value 参数混写', () => {
+    expect(blocks('::: tip 小提示\nbody\n:::\n')).toMatchObject([
+      {
+        type: 'container',
+        name: 'tip',
+        title: '小提示',
+        params: {},
+        children: [paragraph('body')],
+      },
+    ])
+    expect(blocks("::: tip Don't forget to save\nbody\n:::\n")).toMatchObject([
+      { type: 'container', name: 'tip', title: "Don't forget to save", params: {} },
+    ])
+    expect(blocks('::: note level=2 自定义标题\nbody\n:::\n')).toMatchObject([
+      { type: 'container', name: 'note', title: '自定义标题', params: { level: '2' } },
+    ])
+    expect(blocks('::: note 123\nx\n:::\n')).toMatchObject([
+      { type: 'container', name: 'note', title: '123', params: {}, children: [paragraph('x')] },
     ])
   })
 
@@ -105,7 +127,7 @@ describe('自定义容器语法', () => {
     expect(outer.closed).toBe(true)
   })
 
-  it('围栏代码块内的 ::: 不参与容器闭合，非法名称与参数按文本降级', () => {
+  it('围栏代码块内的 ::: 不参与容器闭合，非法名称按文本降级', () => {
     expect(blocks('::: note\n```\n:::\n```\n:::\n')).toMatchObject([
       {
         type: 'container',
@@ -114,7 +136,6 @@ describe('自定义容器语法', () => {
       },
     ])
     expect(blocks('::: 123\nx\n:::\n')).toMatchObject([paragraph('::: 123\nx\n:::')])
-    expect(blocks('::: note 123\nx\n:::\n')).toMatchObject([paragraph('::: note 123\nx\n:::')])
   })
 
   it('未启用扩展时 ::: 保持普通段落', () => {
@@ -152,13 +173,32 @@ describe('自定义容器流式与冻结', () => {
   ]
 
   it('1 字符切分与 parseMarkdown 的节点树一致', () => {
-    for (const source of documents) {
+    for (const source of [...documents, '::: tip 小提示\nbody\n:::\n']) {
       const reference = normalize(oneShot(source))
       const engine = createMarkdownEngine({ extensions })
       for (let index = 0; index < source.length; index++) engine.write(source[index])
       engine.end()
       expect(normalize(engine.nodes)).toEqual(reference)
     }
+  })
+
+  it('开启行标题流式更新时保持同一节点并递增 version', () => {
+    const engine = createMarkdownEngine({ extensions })
+    engine.write('::: tip ')
+    engine.write('注')
+    const node = engine.nodes[0] as ContainerNode
+    expect(node).toMatchObject({ type: 'container', name: 'tip', title: '注', closed: false })
+    const initialVersion = node.version
+
+    engine.write('意事项')
+    expect(engine.nodes[0]).toBe(node)
+    expect(node.title).toBe('注意事项')
+    expect(node.version).toBeGreaterThan(initialVersion)
+
+    engine.write('\nbody\n:::\n')
+    expect(engine.nodes[0]).toBe(node)
+    expect(node.title).toBe('注意事项')
+    expect(node.closed).toBe(true)
   })
 
   it('容器内已闭合子块在后续写入中保持引用与 version', () => {

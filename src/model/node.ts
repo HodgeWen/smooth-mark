@@ -158,6 +158,8 @@ export interface ContainerNode extends NodeBase {
   type: 'container'
   /** 经规则校验后的容器名称。 */
   name: string
+  /** 容器标题（自由文本）；无标题时为 null。 */
+  title: string | null
   /** 名称之后提取的键值参数。 */
   params: Record<string, string>
   children: BlockNode[]
