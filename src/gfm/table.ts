@@ -20,6 +20,7 @@ import {
   matchListMarker,
 } from '../parser/marker'
 import { baseAt } from '../parser/state'
+import { setNodeSource } from '../parser/node-source'
 import type { ScanState } from '../parser/state'
 
 const CHAR_COLON = 58
@@ -155,17 +156,20 @@ function createRow(
     while (start < end && isSpaceOrTab(cell.charCodeAt(start))) start++
     while (end > start && isSpaceOrTab(cell.charCodeAt(end - 1))) end--
     if (start !== 0 || end !== cell.length) cell = cell.slice(start, end)
-    children.push({
+    const source = unescapePipes(cell)
+    const cellNode: TableCellNode = {
       id: state.context.nextId++,
       version: 0,
       closed,
       type: 'tableCell',
       align: cellAlign,
-      children: parseInline(unescapePipes(cell), state.context, {
+      children: parseInline(source, state.context, {
         closed,
         streamReuse: state.context.trackStreamState,
       }),
-    })
+    }
+    if (state.context.trackStreamState && !closed) setNodeSource(cellNode, source)
+    children.push(cellNode)
   }
   return {
     id: state.context.nextId++,

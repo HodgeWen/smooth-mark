@@ -1,5 +1,6 @@
 import type { ParserExtension } from '../parser/extension'
 import type { BlockNode, MarkdownNode } from './node'
+import type { StreamPatch } from './patch'
 import type { FallbackRenderer, Renderer } from './renderer'
 
 /** 命名实体解码钩子：参数为不含 `&` 与 `;` 的实体名，返回替换文本或用 null 表示未知。 */
@@ -27,6 +28,11 @@ export interface RenderOptions<T> {
   renderer?: Partial<Renderer<T>>
   /** 未命中渲染函数时的兜底渲染函数。 */
   fallback?: FallbackRenderer<T>
+  /**
+   * 缺失渲染函数的容器透传时，把子节点单值结果合并为单个 T。
+   * 未提供时字符串子结果自动拼接，单子节点直接透传，其余情况报错。
+   */
+  combine?: (items: readonly T[]) => T
   /** 是否按节点与版本的对应关系缓存渲染产物；默认开启。 */
   cache?: boolean
 }
@@ -35,14 +41,18 @@ export interface RenderOptions<T> {
 export interface EngineOptions<T> extends ParseOptions, RenderOptions<T> {
   /** 行内未闭合语法策略；默认 `literal`，`optimistic` 用于流式防闪烁。 */
   inlineUnclosed?: InlineUnclosedPolicy
+  /** 是否记录结构化增量指令；默认开启，关闭时 `patches` 为空且不分配指令对象。 */
+  trackPatches?: boolean
 }
 
 /** 共享渲染器：同一套节点树到 `T` 的分发、兜底与缓存。 */
 export interface MarkdownRenderer<T> {
-  /** 渲染整棵节点树。 */
+  /** 渲染整棵节点树，每个输入顶层节点对应一个单值结果；按输入数组引用缓存。 */
   render(nodes: readonly MarkdownNode[]): T[]
-  /** 渲染单个节点；子树结果同样走缓存。 */
-  renderNode(node: MarkdownNode): T[]
+  /** 渲染单个节点，返回单值结果；按节点对象与版本缓存。 */
+  renderNode(node: MarkdownNode): T
+  /** 渲染并直接拼接为字符串；`T` 为 string 时零中间数组直连。 */
+  renderToString(nodes: readonly MarkdownNode[]): string
   /** 清空渲染产物缓存。 */
   invalidate(): void
 }
@@ -51,8 +61,8 @@ export interface MarkdownRenderer<T> {
 export interface MarkdownEngine<T> {
   /** 当前解析出的块级节点树。 */
   readonly nodes: readonly BlockNode[]
-  /** 本次 `write` / `end` 中新建或版本变化的节点。 */
-  readonly changes: readonly MarkdownNode[]
+  /** 本次 `write` / `end` 产生的结构化增量指令。 */
+  readonly patches: readonly StreamPatch[]
   /** 增量追加文本分片。 */
   write(chunk: string): void
   /** 结束当前流并闭合节点。 */
@@ -61,8 +71,8 @@ export interface MarkdownEngine<T> {
   reset(): void
   /** 按渲染函数表渲染当前节点树。 */
   render(): T[]
-  /** 按渲染函数表渲染单个节点。 */
-  renderNode(node: MarkdownNode): T[]
+  /** 按渲染函数表渲染单个节点，返回单值结果。 */
+  renderNode(node: MarkdownNode): T
   /** 清除渲染产物缓存。 */
   invalidate(): void
 }

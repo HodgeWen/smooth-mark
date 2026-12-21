@@ -13,6 +13,7 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
     decodeEntity: options.decodeEntity,
     extensions: options.extensions,
     inlineUnclosed: options.inlineUnclosed,
+    trackPatches: options.trackPatches,
   })
   const renderer = createMarkdownRenderer<T>({
     renderer: options.renderer,
@@ -27,8 +28,8 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
     get nodes() {
       return stream.nodes
     },
-    get changes() {
-      return stream.changes
+    get patches() {
+      return stream.patches
     },
     write(chunk) {
       stream.write(chunk)
@@ -44,9 +45,7 @@ export function createMarkdownEngine<T>(options: EngineOptions<T> = {}): Markdow
       // 顶层数组原地更新，不能按数组身份缓存；改按流修订号汇总顶层节点。
       if (stream.revision === renderedRevision) return renderedOutput
       const output: T[] = []
-      for (const node of stream.nodes) {
-        for (const item of renderer.renderNode(node)) output.push(item)
-      }
+      for (const node of stream.nodes) output.push(renderer.renderNode(node))
       renderedRevision = stream.revision
       renderedOutput = output
       return output

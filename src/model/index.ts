@@ -40,4 +40,5 @@ export type {
   ParseOptions,
   RenderOptions,
 } from './engine'
+export type { StreamPatch } from './patch'
 export type { FallbackRenderer, RenderContext, RenderFunction, Renderer } from './renderer'

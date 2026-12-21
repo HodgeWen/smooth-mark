@@ -402,45 +402,19 @@ describe('闭合状态与渲染分发', () => {
 
   it('引擎渲染分发覆盖链接、图片与自动链接', () => {
     const renderer: Partial<Renderer<string>> = {
-      paragraph: (node, context) => context.render(node.children),
-      text: (node) => [node.value],
-      link: (node, context) => [
-        '<a href="',
-        node.destination,
-        '">',
-        ...context.render(node.children),
-        '</a>',
-      ],
-      image: (node, context) => [
-        '<img alt="',
-        ...context.render(node.children),
-        '" src="',
-        node.destination,
-        '">',
-      ],
-      autolink: (node) => ['<a href="', node.destination, '">', node.value, '</a>'],
+      paragraph: (node, context) => context.renderText(node.children),
+      text: (node) => node.value,
+      link: (node, context) =>
+        `<a href="${node.destination}">${context.renderText(node.children)}</a>`,
+      image: (node, context) =>
+        `<img alt="${context.renderText(node.children)}" src="${node.destination}">`,
+      autolink: (node) => `<a href="${node.destination}">${node.value}</a>`,
     }
     const nodes = parseMarkdown('[site](https://a) ![alt](/i) <https://b>')
     const shared = createMarkdownRenderer<string>({ renderer })
 
     expect(shared.render(nodes)).toEqual([
-      '<a href="',
-      'https://a',
-      '">',
-      'site',
-      '</a>',
-      ' ',
-      '<img alt="',
-      'alt',
-      '" src="',
-      '/i',
-      '">',
-      ' ',
-      '<a href="',
-      'https://b',
-      '">',
-      'https://b',
-      '</a>',
+      '<a href="https://a">site</a> <img alt="alt" src="/i"> <a href="https://b">https://b</a>',
     ])
   })
 })

@@ -408,29 +408,16 @@ describe('GFM 渲染分发', () => {
   it('新节点类型可路由到渲染函数并复用默认兜底', () => {
     const renderer = createMarkdownRenderer<string>({
       renderer: {
-        table: (node, context) => ['<table>', ...context.render(node.children), '</table>'],
-        tableRow: (node, context) => ['<tr>', ...context.render(node.children), '</tr>'],
-        tableCell: (node, context) => ['<td>', ...context.render(node.children), '</td>'],
-        strikethrough: (node, context) => ['<del>', ...context.render(node.children), '</del>'],
-        text: (node) => [node.value],
+        table: (node, context) => `<table>${context.renderText(node.children)}</table>`,
+        tableRow: (node, context) => `<tr>${context.renderText(node.children)}</tr>`,
+        tableCell: (node, context) => `<td>${context.renderText(node.children)}</td>`,
+        strikethrough: (node, context) => `<del>${context.renderText(node.children)}</del>`,
+        text: (node) => node.value,
       },
     })
     const nodes = parseMarkdown('| a |\n| --- |\n| ~~b~~ |\n', { extensions })
     expect(renderer.render(nodes)).toEqual([
-      '<table>',
-      '<tr>',
-      '<td>',
-      'a',
-      '</td>',
-      '</tr>',
-      '<tr>',
-      '<td>',
-      '<del>',
-      'b',
-      '</del>',
-      '</td>',
-      '</tr>',
-      '</table>',
+      '<table><tr><td>a</td></tr><tr><td><del>b</del></td></tr></table>',
     ])
   })
 })

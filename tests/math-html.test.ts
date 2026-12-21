@@ -351,31 +351,28 @@ describe('数学与 HTML 分片一致性', () => {
 describe('数学与 HTML 渲染分发', () => {
   it('默认兜底把原始内容交给 text 渲染函数', () => {
     const renderer = createMarkdownRenderer<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     const nodes = parseMarkdown('$x$\n\n$$\ny\n$$\n\n<!-- c -->\n\ntext <b>c</b>\n', {
       extensions,
     })
-    expect(renderer.render(nodes)).toEqual(['x', 'y', '<!-- c -->\n', 'text ', '<b>', 'c', '</b>'])
+    expect(renderer.render(nodes)).toEqual(['x', 'y', '<!-- c -->\n', 'text <b>c</b>'])
   })
 
   it('新节点类型可路由到渲染函数', () => {
     const renderer = createMarkdownRenderer<string>({
       renderer: {
-        mathInline: (node) => [`mathInline:${node.value}`],
-        mathBlock: (node) => [`mathBlock:${node.value}`],
-        htmlInline: (node) => [`htmlInline:${node.value}`],
-        htmlBlock: (node) => [`htmlBlock:${node.value}`],
-        text: (node) => [node.value],
+        paragraph: (node, context) => context.renderText(node.children),
+        mathInline: (node) => `mathInline:${node.value}`,
+        mathBlock: (node) => `mathBlock:${node.value}`,
+        htmlInline: (node) => `htmlInline:${node.value}`,
+        htmlBlock: (node) => `htmlBlock:${node.value}`,
+        text: (node) => node.value,
       },
     })
     const nodes = parseMarkdown('$x$ <b>i</b>\n\n$$\ny\n$$\n\n<!-- c -->\n', { extensions })
     expect(renderer.render(nodes)).toEqual([
-      'mathInline:x',
-      ' ',
-      'htmlInline:<b>',
-      'i',
-      'htmlInline:</b>',
+      'mathInline:x htmlInline:<b>ihtmlInline:</b>',
       'mathBlock:y',
       'htmlBlock:<!-- c -->\n',
     ])

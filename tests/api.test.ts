@@ -4,12 +4,13 @@ import {
   parseMarkdown,
   type ParagraphNode,
   type Renderer,
+  type StreamPatch,
   type TextNode,
 } from '../src/index'
 
 const renderer: Partial<Renderer<string>> = {
-  paragraph: (node, context) => context.render(node.children),
-  text: (node) => [node.value],
+  paragraph: (node, context) => context.renderText(node.children),
+  text: (node) => node.value,
 }
 
 describe('createMarkdownEngine', () => {
@@ -17,7 +18,7 @@ describe('createMarkdownEngine', () => {
     const engine = createMarkdownEngine<string>({ renderer })
 
     expect(engine.nodes).toEqual([])
-    expect(engine.changes).toEqual([])
+    expect(engine.patches).toEqual([])
     expect(engine.render()).toEqual([])
   })
 
@@ -28,6 +29,7 @@ describe('createMarkdownEngine', () => {
     engine.end()
 
     expect(engine.nodes).toEqual([])
+    expect(engine.patches).toEqual([])
     expect(engine.render()).toEqual([])
     expect(parseMarkdown('')).toEqual([])
   })
@@ -62,22 +64,29 @@ describe('createMarkdownEngine', () => {
 
     engine.reset()
     expect(engine.nodes).toEqual([])
+    expect(engine.patches).toEqual([])
     expect(engine.render()).toEqual([])
   })
 
-  it('changes 只包含本次写入新建或版本变化的节点', () => {
+  it('patches 记录本次写入的结构化增量', () => {
     const engine = createMarkdownEngine<string>({ renderer })
 
     engine.write('# title\n\n')
-    const heading = engine.nodes[0]
-    expect(engine.changes).toContain(heading)
+    const heading = engine.nodes[0]!
+    expect(engine.patches.some((patch) => patch.op === 'insertBlock')).toBe(true)
+    expect(engine.patches.some((patch) => 'node' in patch && patch.node === heading)).toBe(true)
 
     engine.write('body')
-    expect(engine.changes.some((node) => node.type === 'text')).toBe(true)
-    expect(engine.changes).not.toContain(heading)
+    expect(engine.patches.length).toBeGreaterThan(0)
+    expect(
+      engine.patches.some((patch) => patch.op === 'insertBlock' || patch.op === 'updateBlock'),
+    ).toBe(true)
 
     engine.render()
-    expect(engine.changes.length).toBeGreaterThan(0)
+    expect(engine.patches.length).toBeGreaterThan(0)
+
+    engine.write('')
+    expect(engine.patches).toEqual([])
   })
 
   it('renderNode 复用同一套渲染分发与缓存', () => {
@@ -86,7 +95,7 @@ describe('createMarkdownEngine', () => {
       renderer: {
         text: (node) => {
           calls++
-          return [node.value]
+          return node.value
         },
       },
     })
@@ -94,7 +103,7 @@ describe('createMarkdownEngine', () => {
     engine.end()
     const text = (engine.nodes[0] as ParagraphNode).children[0] as TextNode
 
-    expect(engine.renderNode(text)).toEqual(['hello'])
+    expect(engine.renderNode(text)).toBe('hello')
     expect(engine.renderNode(text)).toBe(engine.renderNode(text))
     expect(engine.render()).toEqual(['hello'])
     expect(calls).toBe(1)
@@ -102,7 +111,7 @@ describe('createMarkdownEngine', () => {
 
   it('缺失渲染函数且有子节点时透传子节点', () => {
     const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
 
     engine.write('hello')
@@ -156,7 +165,7 @@ describe('render 按修订号缓存', () => {
       renderer: {
         text: (node) => {
           calls++
-          return [node.value]
+          return node.value
         },
       },
     })
@@ -174,10 +183,10 @@ describe('render 按修订号缓存', () => {
     const engine = createMarkdownEngine<string>({ renderer })
     engine.write('[a]:')
     expect(engine.render()).toEqual(['[a]:'])
+    const blockId = engine.nodes[0]!.id
 
-    // 补全定义后活跃段落整体消失，changes 为空但顶层成员已变化。
     engine.write(' /url')
-    expect(engine.changes).toEqual([])
+    expect(engine.patches).toEqual([{ op: 'removeBlock', index: 0, blockId }])
     expect(engine.nodes).toEqual([])
     expect(engine.render()).toEqual([])
   })
@@ -192,10 +201,22 @@ describe('parseMarkdown', () => {
 })
 
 describe('Renderer<T>', () => {
-  it('按节点类型收窄参数并返回 T[]', () => {
+  it('按节点类型收窄参数并返回单值 T', () => {
     expectTypeOf<Parameters<Renderer<string>['paragraph']>[0]>().toEqualTypeOf<ParagraphNode>()
     expectTypeOf<Parameters<Renderer<string>['text']>[0]>().toEqualTypeOf<TextNode>()
-    expectTypeOf<ReturnType<Renderer<string>['paragraph']>>().toEqualTypeOf<string[]>()
-    expectTypeOf<ReturnType<Renderer<string>['text']>>().toEqualTypeOf<string[]>()
+    expectTypeOf<ReturnType<Renderer<string>['paragraph']>>().toEqualTypeOf<string>()
+    expectTypeOf<ReturnType<Renderer<string>['text']>>().toEqualTypeOf<string>()
+  })
+
+  it('公开 StreamPatch 联合类型', () => {
+    expectTypeOf<StreamPatch['op']>().toEqualTypeOf<
+      | 'appendText'
+      | 'replaceText'
+      | 'insertBlock'
+      | 'removeBlock'
+      | 'replaceBlock'
+      | 'updateBlock'
+      | 'closeBlock'
+    >()
   })
 })

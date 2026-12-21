@@ -29,7 +29,7 @@ import {
   CODE_SPECIAL,
   CODE_TRIGGER,
 } from './state'
-import { cloneInlineNodes, type InlineReuseCheckpoint, type InlineReuseHint } from './reuse'
+import { cloneInlineWithClosed, type InlineReuseCheckpoint, type InlineReuseHint } from './reuse'
 
 export interface InlineParseOptions {
   /** 所属块是否已闭合；未闭合块的行内节点同样保持 `closed=false`。 */
@@ -111,9 +111,9 @@ export function parseInline(
     for (let index = context.inlineReuseIndex; index < hints.length; index++) {
       const hint = hints[index]!
       if (
-        hint.closed !== closed ||
         hint.definitions !== context.definitionOrder.length ||
-        !source.startsWith(hint.source)
+        !source.startsWith(hint.source) ||
+        (hint.closed !== closed && !(closed && !hint.closed))
       ) {
         continue
       }
@@ -123,22 +123,50 @@ export function parseInline(
     }
   }
   if (reused !== null && reused.source.length === source.length) {
-    const copies = cloneInlineNodes(reused.nodes, closed)
+    if (reused.closed !== closed) {
+      // open 提示在终态闭合时复用同一源码结构，但节点必须切换为 closed=true：冷路径深克隆。
+      const copies = cloneInlineWithClosed(reused.nodes, closed)
+      if (streamReuse) {
+        context.capturedInlineReuse?.push({
+          source,
+          closed,
+          definitions: reused.definitions,
+          inertAppendSafe: reused.inertAppendSafe,
+          nodes: copies,
+          checkpoints: reused.checkpoints,
+          readonlyNodes: false,
+        })
+      }
+      return copies
+    }
+    const shared = reused.nodes.slice()
     if (streamReuse) {
       context.capturedInlineReuse?.push({
         source,
         closed,
         definitions: reused.definitions,
         inertAppendSafe: reused.inertAppendSafe,
-        nodes: copies,
+        nodes: shared,
         checkpoints: reused.checkpoints,
+        readonlyNodes: true,
       })
     }
-    return copies
+    return shared
   }
   const checkpoint = reused === null ? null : reuseCheckpoint(reused, source.length)
-  const nodes: InlineNode[] =
-    checkpoint === null ? [] : cloneInlineNodes(reused!.nodes.slice(0, checkpoint.nodeCount))
+  /** 热路径共享的前缀节点数组与数量；扫描/收尾修改这些节点前必须浅拷贝边界节点。 */
+  let sharedNodes: readonly InlineNode[] | null = null
+  let sharedCount = 0
+  let nodes: InlineNode[]
+  if (checkpoint === null) {
+    nodes = []
+  } else if (closed && !reused!.closed) {
+    nodes = cloneInlineWithClosed(reused!.nodes.slice(0, checkpoint.nodeCount), true)
+  } else {
+    nodes = reused!.nodes.slice(0, checkpoint.nodeCount)
+    sharedNodes = reused!.nodes
+    sharedCount = checkpoint.nodeCount
+  }
   /** 稳定前缀检查点；仅流式复用记录，非流式解析保持 null 不分配。 */
   let checkpoints: InlineReuseCheckpoint[] | null =
     checkpoint === null || reused === null
@@ -168,7 +196,7 @@ export function parseInline(
         const list = (checkpoints ??= [])
         const previous = list[list.length - 1]
         if (previous === undefined || previous.sourceLength !== index) {
-          mergeTextNodes(nodes)
+          mergeTextNodes(nodes, sharedNodes, sharedCount)
           list.push({ sourceLength: index, nodeCount: nodes.length })
         }
       }
@@ -383,7 +411,7 @@ export function parseInline(
   buffer = flushTextBuffer(nodes, context, buffer, closed)
   const hadTail = tail !== null
   if (optimistic) closeOpenDelimiters(context, nodes, tail, closed)
-  mergeTextNodes(nodes)
+  mergeTextNodes(nodes, sharedNodes, sharedCount)
   if (streamReuse) {
     context.capturedInlineReuse?.push({
       source,
@@ -392,6 +420,7 @@ export function parseInline(
       inertAppendSafe: !dirty && !hadTail && !afterExtension,
       nodes,
       checkpoints: checkpoints ?? [],
+      readonlyNodes: sharedNodes !== null && sharedCount > 0,
     })
   }
   return nodes
@@ -785,14 +814,28 @@ function unlinkDelimiter(delimiter: DelimiterRun): void {
   delimiter.next = null
 }
 
-function mergeTextNodes(nodes: InlineNode[]): InlineNode[] {
+function mergeTextNodes(
+  nodes: InlineNode[],
+  sharedNodes: readonly InlineNode[] | null = null,
+  sharedCount = 0,
+): InlineNode[] {
   let write = 0
   for (let read = 0; read < nodes.length; read++) {
     const node = nodes[read]
     if (node.type === 'text' && write > 0) {
       const previous = nodes[write - 1]
       if (previous.type === 'text') {
-        previous.value += node.value
+        const value = previous.value + node.value
+        if (
+          sharedNodes !== null &&
+          write - 1 < sharedCount &&
+          previous === sharedNodes[write - 1]
+        ) {
+          // 合并落入共享前缀边界：先复制文本节点，避免原地改写旧提示快照里的对象。
+          nodes[write - 1] = { ...previous, value }
+        } else {
+          previous.value = value
+        }
         continue
       }
     }

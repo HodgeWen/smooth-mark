@@ -9,6 +9,7 @@ import type {
   MarkdownNode,
   MathBlockNode,
   ParagraphNode,
+  StreamPatch,
   TableCellNode,
   TextNode,
 } from '../model'
@@ -17,7 +18,13 @@ import type { BlockParseResult, InlineReuseHint, LinkDefinition, ParserExtension
 import { consumeIndent, isSpaceOrTab, leadingIndent, lineContentEnd } from '../parser/line'
 import type { FenceOpening } from '../parser/marker'
 import { isFenceClosing, matchFenceOpening } from '../parser/marker'
-import { adoptBlockNodes, type ReconcileState } from './reconcile'
+import {
+  adoptBlockNodes,
+  adoptNode,
+  createPatchTracker,
+  resetPatchTracker,
+  type ReconcileState,
+} from './reconcile'
 import { openActiveLists, openProvisionalTail } from './provisional'
 import { getNodeSource, setNodeSource } from '../parser/node-source'
 import type { StreamStats } from './stats'
@@ -26,13 +33,15 @@ export interface StreamOptions {
   decodeEntity?: DecodeEntity
   extensions?: readonly ParserExtension[]
   inlineUnclosed?: InlineUnclosedPolicy
+  /** 是否记录结构化增量指令；默认开启，关闭时不分配也不收集 patch 对象。 */
+  trackPatches?: boolean
 }
 
 /** 增量流式解析状态机：维护输入缓冲、顶层块边界与活跃尾块。 */
 export interface MarkdownStream {
   readonly nodes: readonly BlockNode[]
-  /** 本次 write / end 中新建或版本变化的节点。 */
-  readonly changes: readonly MarkdownNode[]
+  /** 本次 write / end 产生的结构化增量指令；`trackPatches=false` 时恒为空。 */
+  readonly patches: readonly StreamPatch[]
   /** 修订号：节点内容或版本变化、顶层块增删替换、reset 时递增。 */
   readonly revision: number
   readonly stats: StreamStats
@@ -84,9 +93,8 @@ interface TextTail {
   flags: number
   entity: boolean
   backslash: boolean
-  /** 尾词长度与头/尾几个小写字符，供真前缀与 `www.` 跨片判定。 */
+  /** 尾词长度与尾 9 个小写字符，供真前缀与 `www.` 跨片判定。 */
   wordLen: number
-  wordHead: string
   wordTail: string
 }
 
@@ -175,6 +183,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     reparseCount: 0,
     parsedNodeCount: 0,
   }
+  const trackPatches = options.trackPatches ?? true
+  const emptyPatches: readonly StreamPatch[] = []
   const hasInlineExtensions =
     options.extensions?.some((extension) => extension.inline !== undefined) ?? false
   /** 未闭合行内语法按缓冲区末尾补全的策略；开启时行内/惰性追加快路径全部停用。 */
@@ -244,7 +254,24 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   /** 与 `prefixDefinitions` 平行，记录各定义归属已完成顶层块数。 */
   let prefixDefinitionOwners: number[] = []
   let nextId = 0
-  let changes: MarkdownNode[] = []
+  /** 本次 write / end 产生的增量指令。 */
+  let patches: StreamPatch[] = []
+  /** 跨 parseTail 复用的顶层快照平行数组与补丁追踪器，避免高频临时对象与 Set/Map 分配。 */
+  const snapshotIds: number[] = []
+  const snapshotClosed: boolean[] = []
+  const patchTracker = createPatchTracker()
+  /** 跨写入复用的对账状态对象。 */
+  const reconcileState: ReconcileState = { nextId: 0, stats, lastChanged: false }
+
+  function prepareReconcileState(id: number, tracker: typeof patchTracker | undefined): void {
+    reconcileState.nextId = id
+    reconcileState.lastChanged = false
+    reconcileState.contentChanged = false
+    reconcileState.mutated = false
+    reconcileState.tracker = tracker
+  }
+  /** 本次 write / end 是否发生可见/版本变化（与是否记录 patch 无关）。 */
+  let mutated = false
   /** 顶层数组原地更新，渲染缓存以修订号判断失效。 */
   let revision = 0
   /** 上一轮解析中各叶子节点的行内稳定前缀。 */
@@ -256,17 +283,15 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     options.inlineUnclosed,
     true,
   )
-  /** 活跃右脊柱末端段落及其规范化源码，用于跳过整块重解析。 */
+  /** 活跃右脊柱末端叶子（段落、标题、顶层表格单元格）及其规范化源码，用于跳过整块重解析。 */
   let activeInline: {
-    node: ParagraphNode
+    node: ParagraphNode | HeadingNode | TableCellNode
+    /** 祖先块路径（不含叶子本身）；表格单元格为 `[table, tableRow]`。 */
     path: MarkdownNode[]
     source: string
     hint: InlineReuseHint
-  } | null = null
-  /** 活跃叶子（段落、标题、顶层表格末格）的行内复用提示，供 optimistic 惰性追加判定。 */
-  let activeLeafHint: {
-    node: ParagraphNode | HeadingNode | TableCellNode
-    hint: InlineReuseHint
+    /** 该叶子的提示在 `lastInlineReuse` 中的槽位，多列单元格回写时不能错位。 */
+    hintIndex: number
   } | null = null
   /** 最后一个文本节点的尾部状态；解析或行内重解析后置空，惰性追加时增量更新。 */
   let textTail: TextTail | null = null
@@ -292,18 +317,157 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     /** 当前行已判定不可能成为闭合围栏。 */
     safe: boolean
     precise: FenceOpening | null
+    /** 节点当前 value 末尾是否带未完成行的占位换行。 */
+    hasPlaceholder: boolean
   } | null = null
+
+  /** 记录一条增量指令并标记本次写入有变化。 */
+  function emitPatch(patch: StreamPatch): void {
+    patches.push(patch)
+    mutated = true
+  }
+
+  /**
+   * 围栏代码块文本补丁：由旧/新 partial 与本次已完成行增量直接生成，
+   * 只比较当前行增量，不读取也不展平不断增长的整块前缀。
+   */
+  function recordFencePatch(
+    blockId: number,
+    nodeId: number,
+    prefixLength: number,
+    oldPartial: string,
+    oldHasPlaceholder: boolean,
+    prefixAdded: string,
+    newPartial: string,
+    newHasPlaceholder: boolean,
+  ): void {
+    // 围栏代码行中纯追加占绝大多数：跳过两侧 '\n' 拼接与前后缀扫描。
+    if (prefixAdded === '' && oldHasPlaceholder && newHasPlaceholder) {
+      if (newPartial === oldPartial) return
+      if (newPartial.length > oldPartial.length && newPartial.startsWith(oldPartial)) {
+        emitPatch({
+          op: 'replaceText',
+          blockId,
+          nodeId,
+          offset: prefixLength + oldPartial.length,
+          deleteCount: 0,
+          text: newPartial.slice(oldPartial.length),
+        })
+        return
+      }
+    }
+    const oldSuffix = oldHasPlaceholder ? oldPartial + '\n' : oldPartial
+    const newSuffix = prefixAdded + (newHasPlaceholder ? newPartial + '\n' : newPartial)
+    if (oldSuffix === newSuffix) return
+    // 旧 partial 必为新值前缀，从其长度开始比较变化尾段。
+    let prefix = oldPartial.length
+    if (prefix > oldSuffix.length) prefix = oldSuffix.length
+    if (prefix > newSuffix.length) prefix = newSuffix.length
+    const limit = Math.min(oldSuffix.length, newSuffix.length)
+    while (prefix < limit && oldSuffix.charCodeAt(prefix) === newSuffix.charCodeAt(prefix)) {
+      prefix++
+    }
+    if (prefix === oldSuffix.length && newSuffix.length > oldSuffix.length) {
+      emitPatch({
+        op: 'appendText',
+        blockId,
+        nodeId,
+        text: newSuffix.slice(oldSuffix.length),
+      })
+      return
+    }
+    let suffix = 0
+    const maxSuffix = Math.min(oldSuffix.length - prefix, newSuffix.length - prefix)
+    while (
+      suffix < maxSuffix &&
+      oldSuffix.charCodeAt(oldSuffix.length - 1 - suffix) ===
+        newSuffix.charCodeAt(newSuffix.length - 1 - suffix)
+    ) {
+      suffix++
+    }
+    emitPatch({
+      op: 'replaceText',
+      blockId,
+      nodeId,
+      offset: prefixLength + prefix,
+      deleteCount: oldSuffix.length - prefix - suffix,
+      text: newSuffix.slice(prefix, newSuffix.length - suffix),
+    })
+  }
+
+  /** 对账后比较活跃尾段旧/新顶层块，按序产出顶层增量指令。 */
+  function emitTailPatches(base: number, oldCount: number): void {
+    const newCount = nodes.length - base
+    const common = Math.min(oldCount, newCount)
+    for (let index = 0; index < common; index++) {
+      const oldId = snapshotIds[index]!
+      const oldClosed = snapshotClosed[index]!
+      const next = nodes[base + index]!
+      if (next.id !== oldId) {
+        emitPatch({
+          op: 'replaceBlock',
+          index: base + index,
+          oldBlockId: oldId,
+          node: next,
+        })
+        if (next.closed) emitPatch({ op: 'closeBlock', blockId: next.id })
+        continue
+      }
+      let hasContent: boolean
+      let dirty: number[] | undefined
+      let needsCopy = false
+      if (index === 0) {
+        hasContent = (patchTracker.contentMask & 1) !== 0
+        dirty = patchTracker.dirty0
+        needsCopy = true
+      } else if (index === 1) {
+        hasContent = (patchTracker.contentMask & 2) !== 0
+        dirty = patchTracker.dirty1
+        needsCopy = true
+      } else {
+        hasContent = patchTracker.contentIds.has(oldId)
+        dirty = patchTracker.dirtyChildren.get(oldId)
+      }
+      if (hasContent) {
+        if (dirty !== undefined && dirty.length > 0) {
+          emitPatch({
+            op: 'updateBlock',
+            blockId: next.id,
+            node: next,
+            dirtyChildIds: needsCopy ? dirty.slice() : dirty,
+          })
+        } else {
+          emitPatch({ op: 'updateBlock', blockId: next.id, node: next })
+        }
+      }
+      if (!oldClosed && next.closed) emitPatch({ op: 'closeBlock', blockId: next.id })
+    }
+    if (newCount > oldCount) {
+      for (let index = oldCount; index < newCount; index++) {
+        const next = nodes[base + index]!
+        emitPatch({ op: 'insertBlock', index: base + index, node: next })
+        if (next.closed) emitPatch({ op: 'closeBlock', blockId: next.id })
+      }
+    } else if (oldCount > newCount) {
+      for (let index = oldCount - 1; index >= newCount; index--) {
+        emitPatch({
+          op: 'removeBlock',
+          index: base + index,
+          blockId: snapshotIds[index]!,
+        })
+      }
+    }
+  }
 
   /**
    * 重解析活跃尾段并原地更新顶层数组。
    *
    * 活跃尾段是唯一顶层容器块且未涉链接定义时，构造续解析提示只重解析末尾窗口。
-   * 返回本次是否增删了顶层块；顶层成员的替换与节点内容变化经 `changes` 反映，
-   * 渲染缓存据此在 write / end 结束时递增修订号。
+   * 返回本次是否增删了顶层块；顶层成员的替换与节点内容变化写入 `patches` 并
+   * 标记本次写入有变化，渲染缓存据此在 write / end 结束时递增修订号。
    */
   function parseTail(final: boolean): boolean {
     activeInline = null
-    activeLeafHint = null
     activeFence = null
     activeMathKind = 0
     textTail = null
@@ -347,6 +511,11 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (result.nodes.length === 0) {
       // 活跃内容可能整体转化为链接定义等无节点文本，必须移除旧活跃节点。
       const removed = nodes.length !== frozenCount
+      if (removed && trackPatches) {
+        for (let index = nodes.length - 1; index >= frozenCount; index--) {
+          emitPatch({ op: 'removeBlock', index, blockId: nodes[index]!.id })
+        }
+      }
       nodes.length = frozenCount
       if (!final) {
         activeBounds = null
@@ -374,13 +543,28 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         : 1
     const freezeCount = result.nodes.length - activeCount
     const previous = nodes.slice(frozenCount)
-    const state: ReconcileState = { nextId, stats, changes }
+    const prevCount = previous.length
+    if (trackPatches) {
+      snapshotIds.length = prevCount
+      snapshotClosed.length = prevCount
+      resetPatchTracker(patchTracker)
+      patchTracker.count = prevCount
+      for (let index = 0; index < prevCount; index++) {
+        const node = previous[index]!
+        snapshotIds[index] = node.id
+        snapshotClosed[index] = node.closed
+        if (index === 0) patchTracker.id0 = node.id
+        else if (index === 1) patchTracker.id1 = node.id
+        else patchTracker.ids.add(node.id)
+      }
+    }
+    prepareReconcileState(nextId, trackPatches && prevCount > 0 ? patchTracker : undefined)
     // 被续解析的块是结果首块，落在冻结或活跃对账的首位，共享前缀子块直接跳过比对。
     const sharedChildren = hint !== null && resumed ? hint.from : 0
     const frozenNodes = adoptBlockNodes(
       previous.slice(0, freezeCount),
       result.nodes.slice(0, freezeCount),
-      state,
+      reconcileState,
       0,
       freezeCount > 0 ? sharedChildren : 0,
     )
@@ -393,16 +577,18 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     const activeNodes = adoptBlockNodes(
       previous.slice(freezeCount),
       activeFresh,
-      state,
+      reconcileState,
       0,
       freezeCount === 0 ? sharedChildren : 0,
     )
-    nextId = state.nextId
-    const appended = frozenNodes.length + activeNodes.length !== previous.length
+    nextId = reconcileState.nextId
+    if (reconcileState.mutated === true) mutated = true
+    const appended = frozenNodes.length + activeNodes.length !== prevCount
     nodes.length = frozenCount
     for (const node of frozenNodes) nodes.push(node)
     for (const node of activeNodes) nodes.push(node)
     frozenCount += frozenNodes.length
+    if (trackPatches) emitTailPatches(base, prevCount)
 
     if (final) {
       frozenCount = nodes.length
@@ -642,12 +828,14 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
           // 解析器会为未完成的末行保留占位换行，需在其之前写入。
           if (current.fenced || atLineHead) return false
           if (current.value.endsWith('\n')) {
-            return writeBlockValue(current, path, current.value.slice(0, -1) + chunk + '\n')
+            const oldValue = current.value
+            return writeBlockValue(current, path, oldValue.slice(0, -1) + chunk + '\n', chunk, true)
           }
-          return writeBlockValue(current, path, current.value + chunk)
+          return writeBlockValue(current, path, current.value + chunk, chunk, false)
         case 'table': {
           // 嵌套表格的源码行带有容器前缀，当前行单元格数量无法直接从行文本还原。
           if (path.length > 1 || lineLastNonWS === 124) return false
+          if (!isSafeTableRowLine(line)) return false
           const row = current.children[current.children.length - 1]
           if (row === undefined || row.closed) return false
           const cells = lineBlank ? 1 : cellCount
@@ -688,6 +876,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     let partial = fence.partial
     let pendingCR = fence.pendingCR
     let safe = fence.safe
+    /** 本次提交新增到 prefix 的已完成行文本（不含旧 prefix）。 */
+    let prefixAdded = ''
 
     if (precise === null) {
       // 非精确模式只在已安全行的行中追加：闭合围栏的判定留给完整解析。
@@ -696,7 +886,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       if (chunk.includes('`') || chunk.includes('~')) return false
       if (!lineIsSafe(partial)) return false
       partial += chunk
-      commitFence(fence, prefix, partial, false, true)
+      commitFence(fence, prefix, partial, false, true, '')
       return true
     }
 
@@ -705,7 +895,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (pendingCR) {
       if (!safe) return false
       if (chunk.charCodeAt(0) === 10) {
-        prefix += partial + '\n'
+        const completed = partial + '\n'
+        prefix += completed
+        prefixAdded += completed
         partial = ''
         safe = false
         pendingCR = false
@@ -726,7 +918,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
           // 行完整；紧邻换行的 `\r` 不属于内容。
           if (segment.endsWith('\r')) partial += segment.slice(0, -1)
           else partial += segment
-          prefix += partial + '\n'
+          const completed = partial + '\n'
+          prefix += completed
+          prefixAdded += completed
           partial = ''
           safe = false
         } else if (segment.endsWith('\r')) {
@@ -742,7 +936,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         if (breakIndex >= 0) {
           const lineEnd = lineContentEnd(rawLine, rawLine.length, 0)
           if (isFenceClosing(rawLine, 0, lineEnd, marker, size, 0)) return false
-          prefix += fenceLineContent(rawLine, lineEnd, indent) + '\n'
+          const completed = fenceLineContent(rawLine, lineEnd, indent) + '\n'
+          prefix += completed
+          prefixAdded += completed
           partial = ''
         } else {
           const lineEnd = lineContentEnd(rawLine, rawLine.length, 0)
@@ -766,27 +962,45 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       cursor = breakIndex + 1
     }
 
-    commitFence(fence, prefix, partial, pendingCR, safe)
+    commitFence(fence, prefix, partial, pendingCR, safe, prefixAdded)
     return true
   }
 
-  /** 一次性提交围栏快路径：写成新的 rope 并递增活跃路径版本。 */
+  /** 一次性提交围栏快路径：写成新的 rope、递增活跃路径版本并记录文本补丁。 */
   function commitFence(
     fence: NonNullable<typeof activeFence>,
     prefix: string,
     partial: string,
     pendingCR: boolean,
     safe: boolean,
+    prefixAdded: string,
   ): void {
+    const oldPrefixLength = fence.prefix.length
+    const oldPartial = fence.partial
+    const oldHasPlaceholder = fence.hasPlaceholder
     fence.prefix = prefix
     fence.partial = partial
     fence.pendingCR = pendingCR
     fence.safe = safe
+    fence.hasPlaceholder = !atLineStart
     const { node, path } = fence
     // 与 parseFencedCode 一致：当前行未完成时末行带占位换行（内容为空则是空行占位）。
-    node.value = atLineStart ? prefix : prefix + partial + '\n'
+    const value = atLineStart ? prefix : prefix + partial + '\n'
+    node.value = value
     bump(node)
     touchPath(path)
+    if (trackPatches) {
+      recordFencePatch(
+        path[0]?.id ?? node.id,
+        node.id,
+        oldPrefixLength,
+        oldPartial,
+        oldHasPlaceholder,
+        prefixAdded,
+        partial,
+        fence.hasPlaceholder,
+      )
+    }
   }
 
   /**
@@ -811,15 +1025,16 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         if (lineStart) {
           // 容器内的行带前缀，需由完整解析剥离。
           if (path.length > 1 || current.value.length === 0) return false
-          return writeBlockValue(current, path, current.value + '\n' + chunk)
+          const added = '\n' + chunk
+          return writeBlockValue(current, path, current.value + added, added, false)
         }
         // 开启行还没换行时，后续内容是否属于开启行由完整解析判定。
         if (current.value.length === 0 || !rawSync) return false
-        return writeBlockValue(current, path, current.value + chunk)
+        return writeBlockValue(current, path, current.value + chunk, chunk, false)
       }
       if (current.type === 'htmlBlock') {
         if (chunk.includes('>') || lineStart || !lineHadText || !rawSync) return false
-        return writeBlockValue(current, path, current.value + chunk)
+        return writeBlockValue(current, path, current.value + chunk, chunk, false)
       }
       current = spineChild(current)
     }
@@ -863,27 +1078,56 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     const precise = matchFencePrecise(path.length)
     if (atLineStart) {
       // 当前行尚未开始，无法预判它是否会成为闭合围栏。
-      return { node, path, prefix: node.value, partial: '', pendingCR: false, safe: false, precise }
+      return {
+        node,
+        path,
+        prefix: node.value,
+        partial: '',
+        pendingCR: false,
+        safe: false,
+        precise,
+        hasPlaceholder: false,
+      }
     }
     // value 的末尾换行通常是解析器为未完成行保留的占位，prefix 用倒数第二个换行切割。
     const lastBreak = node.value.length - 1
     const prevBreak = node.value.lastIndexOf('\n', lastBreak - 1)
     let prefix = node.value.slice(0, prevBreak + 1)
     let partial = node.value.slice(prevBreak + 1, lastBreak)
+    let hasPlaceholder = true
     if (precise === null) {
       // 嵌套容器剥掉标记前缀后当前行可能为空，此时末尾换行是完整行自己的；
       // 只有当前行确实以该内容结尾时才认定它是未完成行的占位。
       if (partial !== '' && !line.endsWith(partial)) {
         prefix = node.value
         partial = ''
+        hasPlaceholder = false
       }
-      return { node, path, prefix, partial, pendingCR: false, safe: false, precise }
+      return {
+        node,
+        path,
+        prefix,
+        partial,
+        pendingCR: false,
+        safe: false,
+        precise,
+        hasPlaceholder,
+      }
     }
     // 未完成行的行尾 `\r` 与 `parseBlocks` 的 lineContentEnd 一致地暂缓。
     const lineEnd = lineContentEnd(line, line.length, 0)
     if (isFenceClosing(line, 0, lineEnd, precise.marker, precise.size, 0)) {
       // 当前行是暂定闭合行（尚未换行闭合）：它不在 value 中，等后续分片重新判定。
-      return { node, path, prefix: node.value, partial: '', pendingCR: false, safe: false, precise }
+      return {
+        node,
+        path,
+        prefix: node.value,
+        partial: '',
+        pendingCR: false,
+        safe: false,
+        precise,
+        hasPlaceholder: false,
+      }
     }
     const pendingCR = lineEnd !== line.length
     return {
@@ -894,6 +1138,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       pendingCR,
       safe: !couldBeFenceClosing(line, lineEnd, precise.marker),
       precise,
+      hasPlaceholder,
     }
   }
 
@@ -916,7 +1161,6 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
    */
   function refreshActiveInline(): void {
     activeInline = null
-    activeLeafHint = null
     activeMathKind = 0
     rawSync = false
     continuableNode = null
@@ -943,10 +1187,16 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
           continuableNode = current
           continuableLine = lineOrdinal
         }
-        const hint = lastInlineReuse[lastInlineReuse.length - 1]
-        if (source === undefined || hint === undefined || hint.source !== source) return
-        activeInline = { node: current, path, source, hint }
-        activeLeafHint = { node: current, hint }
+        if (source === undefined) return
+        const hintIndex = findInlineHintIndex(source, current.closed)
+        if (hintIndex < 0) return
+        activeInline = {
+          node: current,
+          path,
+          source,
+          hint: lastInlineReuse[hintIndex]!,
+          hintIndex,
+        }
         return
       }
       if (current.type === 'heading') {
@@ -956,10 +1206,17 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         if (text !== '' && line.endsWith(text, line.length - lineTrail.length)) {
           continuableNode = current
           continuableLine = lineOrdinal
-          const hint = lastInlineReuse[lastInlineReuse.length - 1]
-          if (hint !== undefined && hint.closed === current.closed) {
-            activeLeafHint = { node: current, hint }
-          }
+        }
+        const source = getNodeSource(current)
+        if (source === undefined) return
+        const hintIndex = findInlineHintIndex(source, current.closed)
+        if (hintIndex < 0) return
+        activeInline = {
+          node: current,
+          path,
+          source: source + lineTrail,
+          hint: lastInlineReuse[hintIndex]!,
+          hintIndex,
         }
         return
       }
@@ -973,13 +1230,22 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
               const cell = row.children[cells - 1]
               const hintIndex = lastInlineReuse.length - colCount + (cells - 1)
               const hint = hintIndex >= 0 ? lastInlineReuse[hintIndex] : undefined
+              const source = cell === undefined ? undefined : getNodeSource(cell)
               if (
                 cell !== undefined &&
                 !cell.closed &&
                 hint !== undefined &&
-                hint.closed === cell.closed
+                hint.closed === cell.closed &&
+                source !== undefined &&
+                hint.source === source
               ) {
-                activeLeafHint = { node: cell, hint }
+                activeInline = {
+                  node: cell,
+                  path: [...path, current, row],
+                  source: source + lineTrail,
+                  hint,
+                  hintIndex,
+                }
               }
             }
           }
@@ -991,6 +1257,15 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       path.push(current)
       current = child
     }
+  }
+
+  /** 从提示序列末尾查找与叶子源码及闭合状态一致的槽位，避免窗口滑动后错位。 */
+  function findInlineHintIndex(source: string, closed: boolean): number {
+    for (let index = lastInlineReuse.length - 1; index >= 0; index--) {
+      const hint = lastInlineReuse[index]!
+      if (hint.closed === closed && hint.source === source) return index
+    }
+    return -1
   }
 
   /** 段落规范化源码末行已不可能演化为块标记，且当前行以其结尾。 */
@@ -1019,57 +1294,116 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   }
 
   /**
-   * 行内快路径：活跃叶子为未闭合段落且分片不含换行时，直接基于规范化源码
-   * 续接行内解析，跳过整块扫描与块级对账。行中追加不会触发任何块级结构。
+   * 行内快路径：活跃叶子（段落、标题、顶层表格单元格）为未闭合且分片不含换行时，
+   * 直接基于规范化源码续接行内解析，跳过整块扫描与块级对账。
    */
   function tryAppendInline(chunk: string, lineStart: boolean): boolean {
     textTail = null
     if (activeInline === null) return false
-    const { node, path, source, hint } = activeInline
+    const { node, path, source, hint, hintIndex } = activeInline
     if (node.closed) return false
     if (!source.startsWith(hint.source)) return false
-    if (!lineStart) {
-      if (linkDefState === LD_YES) return false
-      if (continuableNode !== node || continuableLine !== lineOrdinal) return false
-    }
-    let nextSource = source + chunk
-    if (lineStart) {
-      // 续行会剥掉行首空白；顶层段落不涉及容器惰性续行的归属判定。
-      let start = 0
-      while (start < chunk.length) {
-        const code = chunk.charCodeAt(start)
-        if (code !== 32 && code !== 9) break
-        start++
+    let nextSource: string
+    if (node.type === 'paragraph') {
+      if (!lineStart) {
+        if (linkDefState === LD_YES) return false
+        if (continuableNode !== node || continuableLine !== lineOrdinal) return false
+        nextSource = source + chunk
+      } else {
+        // 续行会剥掉行首空白；顶层段落不涉及容器惰性续行的归属判定。
+        let start = 0
+        while (start < chunk.length) {
+          const code = chunk.charCodeAt(start)
+          if (code !== 32 && code !== 9) break
+          start++
+        }
+        nextSource = source + '\n' + chunk.slice(start)
       }
-      nextSource = source + '\n' + chunk.slice(start)
+    } else if (node.type === 'heading') {
+      if (lineStart) return false
+      if (lineLastNonWS === 35 || containsCharCode(chunk, 35)) return false
+      if (continuableNode !== node || continuableLine !== lineOrdinal) return false
+      nextSource = source + chunk
+    } else {
+      if (lineStart) return false
+      if (
+        path.length !== 2 ||
+        path[0]!.type !== 'table' ||
+        path[1]!.type !== 'tableRow' ||
+        lineLastNonWS === 124 ||
+        !isSafeTableRowLine(line) ||
+        containsCharCode(chunk, 124) ||
+        containsCharCode(chunk, 92)
+      ) {
+        return false
+      }
+      nextSource = source + chunk
     }
     context.nextId = 0
     context.inlineReuse = [hint]
     context.inlineReuseIndex = 0
     context.capturedInlineReuse = []
-    const children = parseInline(nextSource, context, { closed: false, streamReuse: true })
-    const state: ReconcileState = { nextId, stats, changes }
-    const fresh: ParagraphNode = {
-      id: 0,
-      version: 0,
-      closed: false,
-      type: 'paragraph',
-      children,
+    // 段落源码保留行尾空白；标题与表格单元格的规范化源码会修剪行尾空白，
+    // 但 activeInline.source 保留原始行尾空白供后续追加补回内部空格。
+    const parseSource = node.type === 'paragraph' ? nextSource : trimTrailingSpaceTab(nextSource)
+    const children = parseInline(parseSource, context, { closed: false, streamReuse: true })
+    prepareReconcileState(nextId, undefined)
+    let fresh: ParagraphNode | HeadingNode | TableCellNode
+    if (node.type === 'paragraph') {
+      fresh = { id: 0, version: 0, closed: false, type: 'paragraph', children }
+    } else if (node.type === 'heading') {
+      fresh = { id: 0, version: 0, closed: false, type: 'heading', level: node.level, children }
+    } else {
+      fresh = { id: 0, version: 0, closed: false, type: 'tableCell', align: node.align, children }
     }
-    const adopted = adoptBlockNodes([node], [fresh], state, 0)[0] as ParagraphNode
-    nextId = state.nextId
+    const adopted = adoptNode(node, fresh, reconcileState, false)
+    nextId = reconcileState.nextId
+    if (reconcileState.mutated === true) mutated = true
     setNodeSource(adopted, nextSource)
     const captured = pruneAutolinkCheckpoints([context.capturedInlineReuse?.[0] ?? hint])[0]!
-    if (lastInlineReuse[lastInlineReuse.length - 1] === hint) {
-      lastInlineReuse = lastInlineReuse.slice(0, -1).concat(captured)
+    if (hintIndex >= 0 && hintIndex < lastInlineReuse.length) {
+      const nextReuse = lastInlineReuse.slice()
+      nextReuse[hintIndex] = captured
+      lastInlineReuse = nextReuse
     }
     touchPath(path)
-    activeInline = { node: adopted, path, source: nextSource, hint: captured }
-    activeLeafHint = { node: adopted, hint: captured }
-    // 当前行仍是规范化末行的后缀（行首续行来自 isSafeParagraphLineStart 的字母判定），
-    // 行中续接记录随叶子对象替换而更新。
-    continuableNode = adopted
-    continuableLine = lineOrdinal
+    if (trackPatches) {
+      if (node.type === 'tableCell') {
+        const table = path[0] as BlockNode
+        emitPatch({
+          op: 'updateBlock',
+          blockId: table.id,
+          node: table,
+          dirtyChildIds: [path[1]!.id],
+        })
+      } else if (path.length === 0) {
+        emitPatch({ op: 'updateBlock', blockId: adopted.id, node: adopted as BlockNode })
+      } else {
+        const top = path[0] as BlockNode
+        const child = path.length > 1 ? path[1]! : adopted
+        emitPatch({
+          op: 'updateBlock',
+          blockId: top.id,
+          node: top,
+          dirtyChildIds: [child.id],
+        })
+      }
+    }
+    activeInline = { node: adopted, path, source: nextSource, hint: captured, hintIndex }
+    if (node.type === 'paragraph') {
+      // 当前行仍是规范化末行的后缀（行首续行来自 isSafeParagraphLineStart 的字母判定），
+      // 行中续接记录随叶子对象替换而更新。
+      continuableNode = adopted as ParagraphNode
+      continuableLine = lineOrdinal
+    } else if (node.type === 'heading') {
+      if (line.endsWith(nextSource)) {
+        continuableNode = adopted as HeadingNode
+        continuableLine = lineOrdinal
+      } else if (continuableNode === node) {
+        continuableNode = null
+        continuableLine = -1
+      }
+    }
     return true
   }
 
@@ -1083,9 +1417,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (!inertAppendAllowed || inlineBreak === 2) return false
     if (
       optimisticUnclosed &&
-      (activeLeafHint === null ||
-        activeLeafHint.node !== leaf ||
-        !activeLeafHint.hint.inertAppendSafe)
+      (activeInline === null || activeInline.node !== leaf || !activeInline.hint.inertAppendSafe)
     ) {
       return false
     }
@@ -1138,6 +1470,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     // 词字符，段首/空白/标点后都成立），无论追加前的尾词如何都必须退回完整解析。
     const lowerVisible = visible.toLowerCase()
     if (lowerVisible.includes('://') || lowerVisible.includes('www.')) return false
+    let appendedText: TextNode | null = null
+    let createdText: TextNode | null = null
     if (last?.type === 'text') {
       if (last.closed) return false
       if (textTail === null || textTail.node !== last) textTail = computeTextTail(last)
@@ -1145,15 +1479,19 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       // 行内复用提示持有上一次解析产出的节点对象，其中对账后成为活节点的最后一个
       // 文本节点在被原地追加前换成改写前的快照，提示始终是那一轮解析的不可变结果。
       const hint =
-        activeLeafHint !== null && activeLeafHint.node === leaf
-          ? activeLeafHint.hint
+        activeInline !== null && activeInline.node === leaf
+          ? activeInline.hint
           : lastInlineReuse[lastInlineReuse.length - 1]
-      if (hint !== undefined && hint.nodes[hint.nodes.length - 1] === last) {
-        hint.nodes[hint.nodes.length - 1] = { ...last }
+      if (hint !== undefined) {
+        const lastHintIndex = hint.nodes.length - 1
+        if (lastHintIndex >= 0 && hint.nodes[lastHintIndex] === last) {
+          hint.nodes[lastHintIndex] = { ...last }
+        }
       }
       last.value += visible
       bump(last)
       updateTextTail(textTail, visible)
+      appendedText = last
     } else {
       if (last !== undefined && (!last.closed || (last.type === 'autolink' && !separated))) {
         return false
@@ -1169,8 +1507,31 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       stats.createdNodeCount++
       bump(text)
       textTail = computeTextTail(text)
+      createdText = text
     }
     touchPath(path)
+    if (trackPatches) {
+      if (appendedText !== null) {
+        emitPatch({
+          op: 'appendText',
+          blockId: path[0]?.id ?? leaf.id,
+          nodeId: appendedText.id,
+          text: visible,
+        })
+      } else if (createdText !== null) {
+        const top = (path[0] ?? leaf) as BlockNode
+        if (path.length > 1) {
+          emitPatch({
+            op: 'updateBlock',
+            blockId: top.id,
+            node: top,
+            dirtyChildIds: [path[1]!.id],
+          })
+        } else {
+          emitPatch({ op: 'updateBlock', blockId: top.id, node: top })
+        }
+      }
+    }
     if (activeInline !== null && activeInline.node === leaf) {
       const nextSource =
         inlineBreak === 1 ? activeInline.source + addition : activeInline.source + chunk
@@ -1203,7 +1564,6 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       entity,
       backslash,
       wordLen: 0,
-      wordHead: '',
       wordTail: '',
     }
     const start = lastWordStart(value)
@@ -1240,18 +1600,17 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       if (lower.startsWith('http')) flags |= TAIL_HTTP
       else flags &= ~TAIL_HTTP
     }
-    if (tail.wordLen < 5) tail.wordHead = (tail.wordHead + lower).slice(0, 5)
-    tail.wordLen += lower.length
-    // 真前缀与悬挂标点随追加后的尾词重算，可置可清。
-    const prefix =
-      (tail.wordLen < 4 && 'www.'.startsWith(tail.wordHead.slice(0, tail.wordLen))) ||
-      (tail.wordLen < 5 && 'https'.startsWith(tail.wordHead.slice(0, tail.wordLen)))
+    const wordLen = tail.wordLen + lower.length
+    const wordTail = (tail.wordTail + lower).slice(-9)
+    // 尾词末尾可能出现由非词字符隔开的 URL 真前缀（如 `[l](htt`）。
+    const prefix = hasInlineExtensions && hasUrlPrefixRisk(wordTail, wordLen)
     flags = prefix ? flags | TAIL_PREFIX : flags & ~TAIL_PREFIX
     flags = isAutolinkHangingPunct(visible.charCodeAt(visible.length - 1))
       ? flags | TAIL_HANGING
       : flags & ~TAIL_HANGING
     tail.flags = flags
-    tail.wordTail = (tail.wordTail + lower).slice(-3)
+    tail.wordLen = wordLen
+    tail.wordTail = wordTail
   }
 
   /** 文本中最后一个空白之后的位置（尾词起点）；全文本都是尾词时为 0。 */
@@ -1272,37 +1631,51 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     if (lower.includes('www.')) flags |= TAIL_WWW
     if (lower.includes('://')) flags |= TAIL_SCHEME
     if (lower.startsWith('http')) flags |= TAIL_HTTP
-    if (
-      (lower.length < 4 && 'www.'.startsWith(lower)) ||
-      (lower.length < 5 && 'https'.startsWith(lower))
-    ) {
+    if (hasInlineExtensions && hasUrlPrefixRisk(lower.slice(-9), lower.length)) {
       flags |= TAIL_PREFIX
     }
     if (isAutolinkHangingPunct(lastCode)) flags |= TAIL_HANGING
     tail.flags = flags
     tail.wordLen = lower.length
-    tail.wordHead = lower.slice(0, 5)
-    tail.wordTail = lower.slice(-3)
+    tail.wordTail = lower.slice(-9)
   }
 
   function writeBlockValue(
     leaf: CodeBlockNode | MathBlockNode | HtmlBlockNode,
     path: MarkdownNode[],
     value: string,
+    deltaText: string,
+    insertBeforePlaceholder: boolean,
   ): boolean {
+    const oldLength = leaf.value.length
     leaf.value = value
     bump(leaf)
     for (const node of path) {
       if (node !== leaf) bump(node)
     }
+    if (trackPatches) {
+      const blockId = path[0]?.id ?? leaf.id
+      if (insertBeforePlaceholder) {
+        emitPatch({
+          op: 'replaceText',
+          blockId,
+          nodeId: leaf.id,
+          offset: oldLength - 1,
+          deleteCount: 0,
+          text: deltaText,
+        })
+      } else {
+        emitPatch({ op: 'appendText', blockId, nodeId: leaf.id, text: deltaText })
+      }
+    }
     return true
   }
 
-  /** 节点在本次 write 中被重算：递增版本并记入变更。 */
+  /** 节点在本次 write 中被重算：递增版本并标记本次写入有变化。 */
   function bump(node: MarkdownNode): void {
     node.version++
     stats.reparsedNodeCount++
-    changes.push(node)
+    mutated = true
   }
 
   function touchPath(path: readonly MarkdownNode[]): void {
@@ -1459,6 +1832,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       const lineStart =
         atLineHead &&
         activeInline !== null &&
+        activeInline.node.type === 'paragraph' &&
         activeInline.path.length === 0 &&
         isSafeParagraphLineStart(chunk)
       if ((lineStart || !atLineHead) && tryAppendInline(chunk, lineStart)) {
@@ -1470,7 +1844,13 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
 
   /** 一次 write / end 结束后：有节点变化或顶层块增删即递增修订号。 */
   function bumpRevision(topLevelChanged: boolean): void {
-    if (changes.length > 0 || topLevelChanged) revision++
+    if (mutated || topLevelChanged) revision++
+  }
+
+  /** 每次 write / end 开始重置本次增量记录。 */
+  function resetTurn(): void {
+    if (trackPatches && patches.length > 0) patches = []
+    mutated = false
   }
 
   function resetState(): void {
@@ -1503,10 +1883,14 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     prefixDefinitions = []
     prefixDefinitionOwners = []
     nextId = 0
-    changes = []
+    if (trackPatches) patches = []
+    snapshotIds.length = 0
+    snapshotClosed.length = 0
+    resetPatchTracker(patchTracker)
+    prepareReconcileState(0, undefined)
+    mutated = false
     lastInlineReuse = []
     activeInline = null
-    activeLeafHint = null
     activeFence = null
     activeMathKind = 0
     stats.reparsedNodeCount = 0
@@ -1519,20 +1903,20 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     get nodes() {
       return nodes
     },
-    get changes() {
-      return changes
+    get patches() {
+      return trackPatches ? patches : emptyPatches
     },
     get revision() {
       return revision
     },
     stats,
     write(chunk) {
+      resetTurn()
       if (chunk.length === 0) return
-      changes = []
       bumpRevision(writeChunk(chunk))
     },
     end() {
-      changes = []
+      resetTurn()
       bumpRevision(parseTail(true))
     },
     reset() {
@@ -1616,7 +2000,7 @@ function cannotBecomeBlockMarker(lastLine: string): boolean {
   }
 }
 
-/** 行内节点的全部文本内容；heading 没有规范化源码，用它判断当前行是否已在标题内容中。 */
+/** 行内节点的全部文本内容；用于判断当前行是否仍在标题内容中。 */
 function inlineTextValue(nodes: readonly MarkdownNode[]): string {
   let text = ''
   for (const node of nodes) {
@@ -1647,6 +2031,65 @@ function isAutolinkHangingPunct(code: number): boolean {
     code === 95 || // _
     code === 126 // ~
   )
+}
+
+/** URL 前缀模式（字符码表示，避免可选语法标记进入基础产物）。 */
+const URL_PREFIX_PATTERNS: readonly (readonly number[])[] = [
+  [104, 116, 116, 112, 58, 47, 47],
+  [104, 116, 116, 112, 115, 58, 47, 47],
+  [119, 119, 119, 46],
+]
+
+/**
+ * 尾词末尾是否可能是 URL 自动链接的真前缀。
+ *
+ * 自动链接要求起始字符前不是词字符，因此 `[l](htt` 这类带前置标点的尾词
+ * 同样需要判定；`wordTail` 至少保留最后 9 个小写字符以覆盖完整前缀与前置字符。
+ */
+function hasUrlPrefixRisk(wordTail: string, wordLen: number): boolean {
+  const tailLength = wordTail.length
+  if (tailLength === 0) return false
+  // 前缀末字符集合（h/t/p/s/:/./w）之外直接否定，避免常见尾词逐模式扫描。
+  const last = wordTail.charCodeAt(tailLength - 1)
+  if (
+    last !== 104 &&
+    last !== 116 &&
+    last !== 112 &&
+    last !== 115 &&
+    last !== 58 &&
+    last !== 47 &&
+    last !== 46 &&
+    last !== 119
+  ) {
+    return false
+  }
+  for (let patternIndex = 0; patternIndex < URL_PREFIX_PATTERNS.length; patternIndex++) {
+    const pattern = URL_PREFIX_PATTERNS[patternIndex]!
+    const maxCut = Math.min(wordLen, pattern.length)
+    for (let cut = maxCut; cut >= 1; cut--) {
+      let matches = true
+      const offset = tailLength - cut
+      for (let index = 0; index < cut; index++) {
+        if (wordTail.charCodeAt(offset + index) !== pattern[index]) {
+          matches = false
+          break
+        }
+      }
+      if (!matches) continue
+      const position = wordLen - cut
+      if (position === 0) return true
+      const beforeIndex = offset - 1
+      if (beforeIndex < 0) continue
+      const before = wordTail.charCodeAt(beforeIndex)
+      const wordBefore =
+        (before >= 48 && before <= 57) ||
+        (before >= 65 && before <= 90) ||
+        (before >= 97 && before <= 122) ||
+        before === 95
+      if (!wordBefore) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -1770,6 +2213,38 @@ function isBlankChunk(chunk: string): boolean {
     if (!isSpaceOrTab(chunk.charCodeAt(index))) return false
   }
   return true
+}
+
+/** 去掉字符串末尾的空格与制表符；无尾随空白时返回原串。 */
+function trimTrailingSpaceTab(value: string): string {
+  let end = value.length
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1)
+    if (code !== 32 && code !== 9) break
+    end--
+  }
+  return end === value.length ? value : value.slice(0, end)
+}
+
+/**
+ * 表格正文行首是否已不可能被后续行内追加改写成块起始标记。
+ *
+ * 以竖线开头（至多 3 列缩进）或以字母/非 ASCII 开头的单元格行不会因追加
+ * 退化为围栏、列表、引用等块标记；行首无竖线且以标记字符开头时交回完整解析。
+ */
+function isSafeTableRowLine(line: string): boolean {
+  let index = 0
+  while (index < line.length) {
+    const code = line.charCodeAt(index)
+    if (code === 32) {
+      if (index >= 3) return false
+      index++
+      continue
+    }
+    if (code === 9) return false
+    return code === 124 || code >= 128 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+  }
+  return false
 }
 
 /** 节点的块级子节点；叶子块没有子节点。 */

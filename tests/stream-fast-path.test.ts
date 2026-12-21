@@ -16,7 +16,7 @@ import { readStreamStats } from '../src/stream'
 describe('纯文本追加快路径', () => {
   it('空格分片按最终源码补回，不重复也不提前写入节点', () => {
     const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('hello')
     expect(engine.render()).toEqual(['hello'])
@@ -69,26 +69,26 @@ describe('纯文本追加快路径', () => {
   it('表格最后一个单元格的纯文本追加保持结构', () => {
     const engine = createMarkdownEngine<string>({
       extensions: [gfm()],
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('| a | b |\n| --- | --- |\n| c')
     engine.write('d')
 
-    expect(engine.render()).toEqual(['a', 'b', 'cd'])
+    expect(engine.render()).toEqual(['abcd'])
 
     engine.end()
-    expect(engine.render()).toEqual(['a', 'b', 'cd'])
+    expect(engine.render()).toEqual(['abcd'])
   })
 
   it('表格行尾竖线后的追加退回完整解析并产生新单元格', () => {
     const engine = createMarkdownEngine<string>({
       extensions: [gfm()],
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('| a | b |\n| --- | --- |\n| c |')
     engine.write('d')
 
-    expect(engine.render()).toEqual(['a', 'b', 'c', 'd'])
+    expect(engine.render()).toEqual(['abcd'])
   })
 
   it('嵌套表格退回完整解析且结果一致', () => {
@@ -105,7 +105,7 @@ describe('纯文本追加快路径', () => {
 
   it('段落内换行符仍走完整解析', () => {
     const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('one')
     engine.write('\ntwo')
@@ -116,7 +116,7 @@ describe('纯文本追加快路径', () => {
 
   it('软换行后的纯文本追加保留换行', () => {
     const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('hello\n')
     engine.write('world')
@@ -126,7 +126,7 @@ describe('纯文本追加快路径', () => {
 
   it('软换行续行剥掉行首空白', () => {
     const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('hello\n')
     engine.write('   world')
@@ -136,7 +136,7 @@ describe('纯文本追加快路径', () => {
 
   it('软换行后只有空白的续行按空行闭合段落', () => {
     const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('hello\n')
     engine.write('   ')
@@ -147,12 +147,12 @@ describe('纯文本追加快路径', () => {
 
   it('硬换行后的纯文本追加退回完整解析', () => {
     const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('hello  \n')
     engine.write('world')
 
-    expect(engine.render()).toEqual(['hello', '\n', 'world'])
+    expect(engine.render()).toEqual(['hello\nworld'])
   })
 })
 
@@ -383,12 +383,12 @@ describe('空叶子的行首空白（回归）', () => {
   it('空表格单元格的内容丢弃行首空白', () => {
     const engine = createMarkdownEngine<string>({
       extensions: [gfm()],
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write('| a | b |\n| - | - |\n| ')
     engine.write(' 1')
 
-    expect(engine.render()).toEqual(['a', 'b', '1'])
+    expect(engine.render()).toEqual(['ab1'])
   })
 })
 

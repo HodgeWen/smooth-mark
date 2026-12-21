@@ -12,18 +12,17 @@ function paragraph(value: string) {
 }
 
 const stringRenderer: Partial<Renderer<string>> = {
-  blockquote: (node, context) => ['<quote>', ...context.render(node.children), '</quote>'],
-  list: (node, context) => [
-    node.ordered ? `<ol start="${node.start}">` : '<ul>',
-    ...context.render(node.children),
-    node.ordered ? '</ol>' : '</ul>',
-  ],
-  listItem: (node, context) => ['<li>', ...context.render(node.children), '</li>'],
-  paragraph: (node, context) => context.render(node.children),
-  heading: (node, context) => [`<h${node.level}>`, ...context.render(node.children)],
-  codeBlock: (node) => [node.value],
-  thematicBreak: () => ['---'],
-  text: (node) => [node.value],
+  blockquote: (node, context) => `<quote>${context.renderText(node.children)}</quote>`,
+  list: (node, context) => {
+    const tag = node.ordered ? `ol start="${node.start}"` : 'ul'
+    return `<${tag}>${context.renderText(node.children)}</${node.ordered ? 'ol' : 'ul'}>`
+  },
+  listItem: (node, context) => `<li>${context.renderText(node.children)}</li>`,
+  paragraph: (node, context) => context.renderText(node.children),
+  heading: (node, context) => `<h${node.level}>${context.renderText(node.children)}`,
+  codeBlock: (node) => node.value,
+  thematicBreak: () => '---',
+  text: (node) => node.value,
 }
 
 describe('引用块', () => {
@@ -799,29 +798,16 @@ describe('容器模型与引擎分发', () => {
   it('未提供容器渲染器时透传子节点，提供时可自定义输出', () => {
     const renderer = createMarkdownRenderer<string>({ renderer: stringRenderer })
     expect(renderer.render(parseMarkdown('> - a\n>   - b\n'))).toEqual([
-      '<quote>',
-      '<ul>',
-      '<li>',
-      'a',
-      '<ul>',
-      '<li>',
-      'b',
-      '</li>',
-      '</ul>',
-      '</li>',
-      '</ul>',
-      '</quote>',
+      '<quote><ul><li>a<ul><li>b</li></ul></li></ul></quote>',
     ])
 
     const headings = createMarkdownRenderer<string>({
       renderer: {
-        blockquote: (node, context) => [
-          `quote(${node.children.length})`,
-          ...context.render(node.children),
-        ],
-        text: (node) => [node.value],
+        blockquote: (node, context) =>
+          `quote(${node.children.length})${context.renderText(node.children)}`,
+        text: (node) => node.value,
       },
     })
-    expect(headings.render(parseMarkdown('> x\n>\n> y\n'))).toEqual(['quote(2)', 'x', 'y'])
+    expect(headings.render(parseMarkdown('> x\n>\n> y\n'))).toEqual(['quote(2)xy'])
   })
 })

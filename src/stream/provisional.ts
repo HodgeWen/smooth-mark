@@ -51,7 +51,7 @@ function openBlock(node: BlockNode): void {
   switch (node.type) {
     case 'paragraph':
     case 'heading':
-      openInline(node.children)
+      node.children = openInline(node.children)
       return
     case 'blockquote':
     case 'container':
@@ -67,10 +67,24 @@ function openBlock(node: BlockNode): void {
   }
 }
 
-function openInline(nodes: readonly MarkdownNode[]): void {
-  for (const node of nodes) {
-    node.closed = false
+/**
+ * 打开行内节点并返回可直接挂载的数组。
+ *
+ * 已闭合节点可能与行内复用提示共享，不能原地改写其 `closed`；遇到闭合节点时
+ * 浅拷贝节点并递归复制子节点数组，未闭合节点直接复用并跳过写操作。
+ */
+function openInline<T extends MarkdownNode>(nodes: readonly T[]): T[] {
+  let result: T[] | null = null
+  for (let index = 0; index < nodes.length; index++) {
+    const node = nodes[index]!
+    if (!node.closed) continue
+    if (result === null) result = nodes.slice()
+    const copy = { ...node, closed: false } as T
     const children = (node as { children?: MarkdownNode[] }).children
-    if (Array.isArray(children)) openInline(children)
+    if (Array.isArray(children)) {
+      ;(copy as { children: MarkdownNode[] }).children = openInline(children)
+    }
+    result[index] = copy
   }
+  return result ?? (nodes as T[])
 }

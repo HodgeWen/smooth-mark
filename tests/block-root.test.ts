@@ -12,11 +12,11 @@ function blockNodes(source: string, closed = true) {
 }
 
 const stringRenderer: Partial<Renderer<string>> = {
-  paragraph: (node, context) => context.render(node.children),
-  heading: (node, context) => [`<h${node.level}>`, ...context.render(node.children)],
-  codeBlock: (node) => [node.value],
-  thematicBreak: () => ['---'],
-  text: (node) => [node.value],
+  paragraph: (node, context) => context.renderText(node.children),
+  heading: (node, context) => `<h${node.level}>${context.renderText(node.children)}`,
+  codeBlock: (node) => node.value,
+  thematicBreak: () => '---',
+  text: (node) => node.value,
 }
 
 describe('ATX 标题', () => {
@@ -335,7 +335,7 @@ describe('引擎接入根块扫描', () => {
     const nodes = parseMarkdown('# Title\n\ntext\n\n```js\ncode\n```\n\n---\n')
     const renderer = createMarkdownRenderer<string>({ renderer: stringRenderer })
 
-    expect(renderer.render(nodes)).toEqual(['<h1>', 'Title', 'text', 'code\n', '---'])
+    expect(renderer.render(nodes)).toEqual(['<h1>Title', 'text', 'code\n', '---'])
     expect(nodes.every((node) => node.closed)).toBe(true)
   })
 

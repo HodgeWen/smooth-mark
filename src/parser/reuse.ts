@@ -21,21 +21,25 @@ export interface InlineReuseHint {
   inertAppendSafe: boolean
   nodes: InlineNode[]
   checkpoints: InlineReuseCheckpoint[]
+  /**
+   * `nodes` 中至少部分节点对象与其他提示或活树共享，只能作为不可变快照读取；
+   * 需要修改时必须先复制边界节点（写时复制）。
+   */
+  readonlyNodes?: boolean
 }
 
-/** 深拷贝行内节点，复用时避免与旧树共享可变对象。 */
-export function cloneInlineNodes(nodes: readonly InlineNode[], closed?: boolean): InlineNode[] {
+/** 冷路径：深拷贝行内节点并统一设置闭合状态，用于 open 提示在终态闭合时复用。 */
+export function cloneInlineWithClosed(nodes: readonly InlineNode[], closed: boolean): InlineNode[] {
   const copies: InlineNode[] = []
   for (const node of nodes) copies.push(cloneInlineNode(node, closed))
   return copies
 }
 
-function cloneInlineNode(node: InlineNode, closed?: boolean): InlineNode {
-  const copy = { ...node } as InlineNode
-  if (closed !== undefined) copy.closed = closed
+function cloneInlineNode(node: InlineNode, closed: boolean): InlineNode {
+  const copy = { ...node, closed } as InlineNode
   const children = (node as { children?: InlineNode[] }).children
   if (children !== undefined) {
-    ;(copy as { children: InlineNode[] }).children = cloneInlineNodes(children, closed)
+    ;(copy as { children: InlineNode[] }).children = cloneInlineWithClosed(children, closed)
   }
   return copy
 }

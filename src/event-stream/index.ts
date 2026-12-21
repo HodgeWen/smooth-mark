@@ -101,6 +101,7 @@ function matchHttp(s: string, st: number, en: number, pw: boolean, full: boolean
 export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
   const [IS, BS] = getStops()
   const attr = h.attr ? h.attr.bind(h) : undefined
+  const onBlock = h.block ? h.block.bind(h) : undefined
 
   let stk = new Uint8Array(64)
   const m = new Uint8Array(224) // [0..31]bKind [32..63]bMark [64..95]bCont [96..127]iTok [128..159]iDel [160..223]aligns
@@ -116,6 +117,16 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
   let cellTok = 28
   let indPos = 0
   let indCol = 0
+
+  let totalInput = 0
+  let openAt = 0
+  let closeAt = 0
+  let lBufStart = 0
+  let rBufStart = 0
+  let tHeadStart = 0
+  let tHeadEnd = 0
+  let tSepStart = 0
+  let tSepEnd = 0
 
   let doc = false
   let mode = M_LINE
@@ -151,14 +162,26 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
       nx.set(stk)
       stk = nx
     }
+    const top = onBlock !== undefined && sp === 1
     stk[sp++] = t
+    if (top) onBlock!('open', t as StreamTokenType, openAt)
     h.open(t as StreamTokenType)
   }
   function closeTop(): void {
-    h.close(stk[--sp] as StreamTokenType)
+    const t = stk[--sp]!
+    h.close(t as StreamTokenType)
+    if (onBlock !== undefined && sp === 1 && t !== 1) {
+      onBlock('close', t as StreamTokenType, closeAt)
+    }
   }
   function closeTo(d: number): void {
-    while (sp > d) h.close(stk[--sp] as StreamTokenType)
+    while (sp > d) {
+      const t = stk[--sp]!
+      h.close(t as StreamTokenType)
+      if (onBlock !== undefined && sp === 1 && t !== 1) {
+        onBlock('close', t as StreamTokenType, closeAt)
+      }
+    }
   }
   function closeInTop(): void {
     const k = --isp
@@ -460,6 +483,10 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
   function emitTblHead(): void {
     const hd = tHead
     const sep = tSep.trim()
+    const headStart = tHeadStart
+    const headEnd = tHeadEnd
+    const sepStart = tSepStart
+    const sepEnd = tSepEnd
     tHead = tSep = ''
     mode = M_LINE
     const raw = sep.replace(/^\||\|$/g, '').split('|')
@@ -480,15 +507,24 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
       }
     }
     if (!ok || !cols) {
+      if (onBlock !== undefined) {
+        openAt = headStart
+        closeAt = headEnd
+      }
       ensureLeaf()
       consumeIn(hd)
       h.text('\n')
+      if (onBlock !== undefined) closeAt = headEnd
       closeLeaf()
-      if (sep) write(`${sep}\n`)
+      if (sep) feed(`${sep}\n`, sepStart, sepEnd)
       return
     }
     tCols = cols
     ensureDoc()
+    if (onBlock !== undefined) {
+      closeAt = headStart
+      openAt = headStart
+    }
     closeLeaf()
     pushBlk(B_TBL, 25, 0, 0)
     let st = 0
@@ -504,7 +540,11 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     cellTok = 28
   }
 
-  function procLine(line: string, hasNl: boolean): void {
+  function procLine(line: string, hasNl: boolean, absStart: number, absEnd: number): void {
+    if (onBlock !== undefined) {
+      openAt = absStart
+      closeAt = absStart
+    }
     const n = line.length
     let i = 0
     let bq = 0
@@ -572,6 +612,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
       if (!info) {
         for (let k = bc - 1; k >= 0; k--) {
           if (bK(k) === B_CON) {
+            if (onBlock !== undefined) closeAt = absEnd
             while (bc > k) popBlk()
             afterBlk = false
             mode = M_LINE
@@ -605,6 +646,10 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
       preBlk(ind)
       if (!t) return startRaw(M_MATH_B, 29)
       if (t.endsWith('$$')) {
+        if (onBlock !== undefined) {
+          openAt = absStart
+          closeAt = absEnd
+        }
         emitSelf(29, 0, undefined, t.slice(0, -2).trim() || undefined)
         mode = M_LINE
         return
@@ -619,6 +664,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
         lk = L_BLK
         open(2 + e - i)
         while (e < n && isSp(line.charCodeAt(e))) e++
+        if (onBlock !== undefined) closeAt = absEnd
         return enterIn(line, e, hasNl, true)
       }
     }
@@ -635,6 +681,10 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
       }
       if (ok && cnt >= 3) {
         preBlk(ind)
+        if (onBlock !== undefined) {
+          openAt = absStart
+          closeAt = absEnd
+        }
         emitSelf(24)
         mode = M_LINE
         return
@@ -688,6 +738,10 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     if (ch === 124 && ind <= 3) {
       tHead = line
       tSep = ''
+      if (onBlock !== undefined) {
+        tHeadStart = absStart
+        tHeadEnd = absEnd
+      }
       mode = M_TSEP
       afterBlk = false
       return
@@ -800,7 +854,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     return i
   }
 
-  function wCode(s: string, st: number): number {
+  function wCode(s: string, st: number, absBase = -1): number {
     const n = s.length
     let i = st
     if (cNl) {
@@ -809,6 +863,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
         if (s.charCodeAt(i) === 10) {
           cMatch = 0
           cNl = false
+          if (onBlock !== undefined && absBase >= 0) closeAt = absBase + st
           closeLeaf()
           afterBlk = true
           mode = M_LINE
@@ -963,7 +1018,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     return s.length
   }
 
-  function wInline(s: string, st: number): number {
+  function wInline(s: string, st: number, absBase = -1): number {
     const n = s.length
     let i = st
     while (i < n) {
@@ -979,6 +1034,9 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
           pCnt++
           i++
           continue
+        }
+        if (d === D_ESC && c === 10 && onBlock !== undefined && absBase >= 0) {
+          closeAt = absBase + i + 1
         }
         flushPend(c)
         if (d === D_ESC && (c === 10 || isPunct(c))) {
@@ -1051,8 +1109,10 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
       if (i >= n) return n
       const c = s.charCodeAt(i)
       if (c === 10) {
-        if (lk === L_BLK && stk[lp]! >= 3 && stk[lp]! <= 8) closeLeaf()
-        else h.text('\n')
+        if (lk === L_BLK && stk[lp]! >= 3 && stk[lp]! <= 8) {
+          if (onBlock !== undefined && absBase >= 0) closeAt = absBase + i + 1
+          closeLeaf()
+        } else h.text('\n')
         pw = false
         mode = M_LINE
         return i + 1
@@ -1083,7 +1143,10 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
         const nx = s.charCodeAt(i + 1)
         if (nx === 10) {
           emitSelf(23)
-          if (lk === L_BLK && stk[lp]! >= 3 && stk[lp]! <= 8) closeLeaf()
+          if (lk === L_BLK && stk[lp]! >= 3 && stk[lp]! <= 8) {
+            if (onBlock !== undefined && absBase >= 0) closeAt = absBase + i + 2
+            closeLeaf()
+          }
           pw = false
           mode = M_LINE
           return i + 2
@@ -1156,7 +1219,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     return i
   }
 
-  function wRaw(s: string, st: number, md: number): number {
+  function wRaw(s: string, st: number, md: number, absBase = 0): number {
     const n = s.length
     let i = st
     while (i < n) {
@@ -1168,6 +1231,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
         i = nl + 1
         continue
       }
+      const candStart = onBlock !== undefined ? (rBuf ? rBufStart : absBase + i) : 0
       const cand = rBuf
         ? rBuf + s.slice(i, nl === -1 ? n : nl)
         : i === 0 && nl === -1
@@ -1179,6 +1243,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
         const blank = indPos === cn || (indPos === cn - 1 && cand.charCodeAt(indPos) === 13)
         if (indCol >= indStrip || blank) {
           if (nl === -1 && blank && indCol < indStrip) {
+            if (!rBuf && onBlock !== undefined) rBufStart = candStart
             rBuf = cand
             return n
           }
@@ -1198,13 +1263,15 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
           continue
         }
         if (nl === -1) {
+          if (!rBuf && onBlock !== undefined) rBufStart = candStart
           rBuf = cand
           return n
         }
         rBuf = ''
+        if (onBlock !== undefined) closeAt = candStart
         closeLeaf()
         mode = M_LINE
-        procLine(cand, true)
+        procLine(cand, true, candStart, candStart + cn + 1)
         return nl + 1
       }
       let k = 0
@@ -1212,10 +1279,12 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
         while (k < cn && isSp(cand.charCodeAt(k))) k++
         if (k === cn || (k === cn - 1 && cand.charCodeAt(k) === 13)) {
           if (nl === -1) {
+            if (!rBuf && onBlock !== undefined) rBufStart = candStart
             rBuf = cand
             return n
           }
           rBuf = ''
+          if (onBlock !== undefined) closeAt = candStart
           closeLeaf()
           afterBlk = true
           mode = M_LINE
@@ -1231,11 +1300,13 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
         const ok = t === cn || (t === cn - 1 && cand.charCodeAt(t) === 13)
         if (nl === -1) {
           if ((k === cn || (cand.charCodeAt(k) === mc && ok)) && (md === M_FENCE || f - k <= 2)) {
+            if (!rBuf && onBlock !== undefined) rBufStart = candStart
             rBuf = cand
             return n
           }
         } else if (f > k && (md === M_FENCE ? f - k >= fLen : f - k === 2) && ok) {
           rBuf = ''
+          if (onBlock !== undefined) closeAt = candStart + cn + 1
           closeLeaf()
           mode = M_LINE
           return nl + 1
@@ -1252,17 +1323,20 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     return i
   }
 
-  function write(chunk: string): void {
+  function feed(chunk: string, base: number, lineEndOverride?: number): void {
     const n = chunk.length
-    if (!n) return
     let i = 0
     while (i < n) {
-      if (mode === M_IN) i = wInline(chunk, i)
-      else if (mode >= M_FENCE && mode <= M_HTML_B) i = wRaw(chunk, i, mode)
+      if (mode === M_IN) i = wInline(chunk, i, base)
+      else if (mode >= M_FENCE && mode <= M_HTML_B) i = wRaw(chunk, i, mode, base)
       else if (mode === M_LINE) {
         if (!lBuf) {
           const c = chunk.charCodeAt(i)
           if (c === 10) {
+            if (onBlock !== undefined) {
+              closeAt = base + i
+              openAt = base + i
+            }
             closeTbls()
             closeLeaf()
             afterBlk = true
@@ -1270,6 +1344,10 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
             continue
           }
           if (c >= 128 || BS[c] === 0) {
+            if (onBlock !== undefined) {
+              closeAt = base + i
+              openAt = base + i
+            }
             if (bc > 0) {
               closeTbls()
               closeBq(0)
@@ -1278,28 +1356,35 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
             afterBlk = false
             ensureLeaf()
             mode = M_IN
-            i = wInline(chunk, i)
+            i = wInline(chunk, i, base)
             continue
           }
         }
         const nl = chunk.indexOf('\n', i)
         if (nl === -1) {
+          if (!lBuf && onBlock !== undefined) lBufStart = base + i
           lBuf += i === 0 ? chunk : chunk.slice(i)
           const c0 = lBuf.charCodeAt(0)
           if (lBuf.length > 64 && ((c0 !== 124 && c0 !== 62) || lBuf.length > 4096)) {
             const p = lBuf
             lBuf = ''
-            procLine(p, false)
+            procLine(p, false, lBufStart, lBufStart + p.length)
           }
           return
         }
+        const lineStart = lBuf ? lBufStart : base + i
+        const lineEnd = lBuf || lineEndOverride === undefined ? base + nl + 1 : lineEndOverride
         const line = lBuf ? lBuf + chunk.slice(i, nl) : chunk.slice(i, nl)
         lBuf = ''
         i = nl + 1
-        procLine(line, true)
+        procLine(line, true, lineStart, lineEnd)
       } else if (mode === M_TROW) i = wTRow(chunk, i)
       else if (mode === M_TSEP) {
         const nl = chunk.indexOf('\n', i)
+        if (onBlock !== undefined) {
+          if (!tSep) tSepStart = base + i
+          tSepEnd = nl === -1 ? base + n : base + nl + 1
+        }
         if (nl === -1) {
           tSep += i === 0 ? chunk : chunk.slice(i)
           if (tSep.length > 4096) {
@@ -1307,6 +1392,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
             const sp2 = tSep
             tHead = tSep = ''
             mode = M_IN
+            if (onBlock !== undefined) openAt = tHeadStart
             ensureLeaf()
             consumeIn(hd)
             h.text('\n')
@@ -1321,7 +1407,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
       else {
         i =
           mode === M_CODE
-            ? wCode(chunk, i)
+            ? wCode(chunk, i, base)
             : mode === M_MATH
               ? wMath(chunk, i)
               : mode === M_URL
@@ -1334,9 +1420,19 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     }
   }
 
+  function write(chunk: string): void {
+    const n = chunk.length
+    if (!n) return
+    const base = totalInput
+    if (onBlock !== undefined) totalInput += n
+    feed(chunk, base)
+  }
+
   function reset(): void {
     sp = bc = isp = tCols = tCol = fCh = fLen = cTicks = cMatch = indStrip = pCnt = uPre = uPar = 0
     doc = afterBlk = pw = rawBody = cNl = uImg = cellOn = inTRow = false
+    totalInput = openAt = closeAt = 0
+    lBufStart = rBufStart = tHeadStart = tHeadEnd = tSepStart = tSepEnd = 0
     mode = M_LINE
     lk = L_NONE
     lp = 0
@@ -1350,7 +1446,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     if (mode === M_LINE && lBuf) {
       const l = lBuf
       lBuf = ''
-      procLine(l, false)
+      procLine(l, false, lBufStart, totalInput)
     }
     while (mode === M_TSEP && (tHead || tSep)) emitTblHead()
     if (mode === M_TASK && tkB) {
@@ -1381,6 +1477,7 @@ export function createMarkdownStream(h: MarkdownStreamHandler): MarkdownStream {
     if (pend) flushPend(-1)
     flushUrl()
     if (cMatch > 0 && cMatch !== cTicks) h.text('`'.repeat(cMatch))
+    if (onBlock !== undefined) closeAt = totalInput
     closeTo(0)
     reset()
   }

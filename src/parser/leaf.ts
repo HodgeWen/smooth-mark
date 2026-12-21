@@ -197,6 +197,7 @@ export function pushHeading(
       streamReuse: state.context.trackStreamState,
     }),
   }
+  if (state.context.trackStreamState && !closed) setNodeSource(node, value)
   state.nodes.push(node)
 }
 

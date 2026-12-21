@@ -8,11 +8,12 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
 const entry = join(dist, 'index.js')
 
-/** 性能绝对优先于体积：保留 tree-shaking 隔离与单调递增校验，体积仅设宽松防爆上限（当前基线：核心 18.78 / GFM 20.94 / 全功能 23.65 / 事件流 5.80 / 发布 28.14 KB gzip）。 */
+/** 性能绝对优先于体积：保留 tree-shaking 隔离与单调递增校验，体积仅设宽松防爆上限（当前基线：核心 19.10 / GFM 21.29 / 全功能 24.48 / 事件流 6.18 / 合批器 1.40 / 发布 30.25 KB gzip）。 */
 const baseBudget = 25 * 1024
 const gfmBudget = 28 * 1024
 const fullBudget = 32 * 1024
 const eventStreamBudget = 10 * 1024
+const coalescerBudget = 8 * 1024
 const packageBudget = 38 * 1024
 
 /** 事件流消费者产物中出现以下 AST 引擎独有标记即说明未隔离成功。 */
@@ -63,6 +64,18 @@ stream.write('# hi\\n\\n[a](https://example.com)')
 stream.end()
 if (count === 0) throw new Error('empty')
 `,
+  coalescer: `
+import { createStreamCoalescer } from ${JSON.stringify(entry)}
+let out = ''
+const coalescer = createStreamCoalescer({
+  mode: 'manual',
+  onFlush(chunk) { out += chunk },
+})
+coalescer.push('# hi\\n\\nbody')
+coalescer.flush()
+coalescer.end()
+if (out.length === 0) throw new Error('empty')
+`,
 }
 
 function format(bytes) {
@@ -105,9 +118,9 @@ try {
   }
 
   const published = gzipSync(readFileSync(entry), { level: 9 }).byteLength
-  const { base, gfm, all, eventStream } = results
+  const { base, gfm, all, eventStream, coalescer } = results
   console.log('消费者 tree-shaken 产物（Bun/esbuild 浏览器构建）：')
-  for (const result of [base, gfm, all, eventStream]) {
+  for (const result of [base, gfm, all, eventStream, coalescer]) {
     console.log(
       `  ${result.name.padEnd(11)} ${format(result.gzip).padStart(8)} gzip（${format(result.raw)} raw）`,
     )
@@ -122,9 +135,22 @@ try {
     console.error(`基础消费者产物包含可选语法标记：${leaked.map(([name]) => name).join('、')}`)
     process.exit(1)
   }
+  const coalescerLeaked = Object.entries(optionalMarkers)
+    .filter(([, marker]) => coalescer.source.includes(marker))
+    .map(([name]) => name)
+  if (quotedDollar.test(coalescer.source)) coalescerLeaked.push('math')
+  if (coalescerLeaked.length > 0) {
+    console.error(`合批器消费者产物包含可选语法标记：${coalescerLeaked.join('、')}`)
+    process.exit(1)
+  }
   const astLeaked = astEngineMarkers.filter((marker) => eventStream.source.includes(marker))
   if (astLeaked.length > 0) {
     console.error(`事件流消费者产物混入 AST 引擎标记：${astLeaked.join('、')}`)
+    process.exit(1)
+  }
+  const coalescerAstLeaked = astEngineMarkers.filter((marker) => coalescer.source.includes(marker))
+  if (coalescerAstLeaked.length > 0) {
+    console.error(`合批器消费者产物混入 AST 引擎标记：${coalescerAstLeaked.join('、')}`)
     process.exit(1)
   }
   if (!(base.gzip < gfm.gzip && gfm.gzip < all.gzip)) {
@@ -136,6 +162,7 @@ try {
     ['GFM', gfm.gzip, gfmBudget],
     ['全功能', all.gzip, fullBudget],
     ['事件流', eventStream.gzip, eventStreamBudget],
+    ['合批器', coalescer.gzip, coalescerBudget],
   ]
   for (const [label, size, budget] of budgets) {
     if (size > budget) {
@@ -148,7 +175,7 @@ try {
     process.exit(1)
   }
   console.log(
-    `产物满足预算：基础 ${format(baseBudget)}、GFM ${format(gfmBudget)}、全功能 ${format(fullBudget)}、事件流 ${format(eventStreamBudget)}、发布 ${format(packageBudget)} gzip`,
+    `产物满足预算：基础 ${format(baseBudget)}、GFM ${format(gfmBudget)}、全功能 ${format(fullBudget)}、事件流 ${format(eventStreamBudget)}、合批器 ${format(coalescerBudget)}、发布 ${format(packageBudget)} gzip`,
   )
 } finally {
   rmSync(directory, { recursive: true, force: true })

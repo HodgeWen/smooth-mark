@@ -55,6 +55,13 @@ export interface MarkdownStreamHandler {
   close(token: StreamTokenType): void
   text(value: string): void
   attr?(attr: StreamAttrType, value: string): void
+  /**
+   * 顶层块边界通知（仅在栈深 sp 在 1↔2 之间切换时触发）：
+   * - open：新顶层块开始，offset 为该块在输入流中的字符起始偏移
+   * - close：当前顶层块闭合，offset 为闭合时的输入流字符结束偏移
+   * 未提供此回调时内核零分支开销。
+   */
+  block?(phase: 'open' | 'close', token: StreamTokenType, offset: number): void
 }
 
 /** 单遍乐观 push 事件流实例。 */

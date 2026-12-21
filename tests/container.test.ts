@@ -243,29 +243,26 @@ describe('自定义容器渲染分发', () => {
   it('缺失渲染器时透传子节点，提供时按名称与参数输出', () => {
     const source = '::: note\nalpha **beta**\n:::\n'
     const passthrough = createMarkdownRenderer<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
-    expect(passthrough.render(parseMarkdown(source, { extensions }))).toEqual(['alpha ', 'beta'])
+    expect(passthrough.render(parseMarkdown(source, { extensions }))).toEqual(['alpha beta'])
 
     const custom = createMarkdownRenderer<string>({
       renderer: {
-        container: (node, context) => [
-          `<${node.name} ${node.params.level ?? ''}>`,
-          ...context.render(node.children),
-          `</${node.name}>`,
-        ],
-        strong: (node, context) => ['**', ...context.render(node.children), '**'],
-        text: (node) => [node.value],
+        container: (node, context) =>
+          `<${node.name} ${node.params.level ?? ''}>${context.renderText(node.children)}</${node.name}>`,
+        strong: (node, context) => `**${context.renderText(node.children)}**`,
+        text: (node) => node.value,
       },
     })
     expect(
       custom.render(parseMarkdown('::: note level=2\nalpha **beta**\n:::\n', { extensions })),
-    ).toEqual(['<note 2>', 'alpha ', '**', 'beta', '**', '</note>'])
+    ).toEqual(['<note 2>alpha **beta**</note>'])
   })
 
   it('Renderer<T> 按 container 节点收窄参数', () => {
     expectTypeOf<Parameters<Renderer<string>['container']>[0]>().toEqualTypeOf<ContainerNode>()
-    expectTypeOf<ReturnType<Renderer<string>['container']>>().toEqualTypeOf<string[]>()
+    expectTypeOf<ReturnType<Renderer<string>['container']>>().toEqualTypeOf<string>()
   })
 })
 

@@ -8,6 +8,14 @@ export type {
   StreamAttrType,
   StreamTokenType,
 } from './event-stream'
+export { createStreamCoalescer } from './coalescer'
+export type {
+  CoalesceMode,
+  CoalescerStats,
+  FlushReason,
+  StreamCoalescer,
+  StreamCoalescerOptions,
+} from './coalescer'
 export { gfm } from './gfm'
 export { math } from './math'
 export type { MathOptions } from './math'
@@ -50,6 +58,7 @@ export type {
   RenderFunction,
   Renderer,
   RenderOptions,
+  StreamPatch,
   StrikethroughNode,
   StrongNode,
   TableAlignment,

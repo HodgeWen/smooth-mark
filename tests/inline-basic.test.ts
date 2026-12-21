@@ -258,26 +258,15 @@ describe('块级接入与闭合状态', () => {
 
   it('引擎渲染分发覆盖新增行内节点，并透传 decodeEntity 选项', () => {
     const renderer: Partial<Renderer<string>> = {
-      paragraph: (node, context) => context.render(node.children),
-      emphasis: (node, context) => ['<em>', ...context.render(node.children), '</em>'],
-      strong: (node, context) => ['<strong>', ...context.render(node.children), '</strong>'],
-      codeSpan: (node) => [`<code>${node.value}</code>`],
-      text: (node) => [node.value],
+      paragraph: (node, context) => context.renderText(node.children),
+      emphasis: (node, context) => `<em>${context.renderText(node.children)}</em>`,
+      strong: (node, context) => `<strong>${context.renderText(node.children)}</strong>`,
+      codeSpan: (node) => `<code>${node.value}</code>`,
+      text: (node) => node.value,
     }
     const nodes = parseMarkdown('**a** *b* `c` &custom;', { decodeEntity: () => 'Y' })
     const shared = createMarkdownRenderer<string>({ renderer })
 
-    expect(shared.render(nodes)).toEqual([
-      '<strong>',
-      'a',
-      '</strong>',
-      ' ',
-      '<em>',
-      'b',
-      '</em>',
-      ' ',
-      '<code>c</code>',
-      ' Y',
-    ])
+    expect(shared.render(nodes)).toEqual(['<strong>a</strong> <em>b</em> <code>c</code> Y'])
   })
 })

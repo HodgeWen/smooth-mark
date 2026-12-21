@@ -10,6 +10,7 @@ describe('根入口导出', () => {
       'createMarkdownEngine',
       'createMarkdownRenderer',
       'createMarkdownStream',
+      'createStreamCoalescer',
       'gfm',
       'html',
       'math',
@@ -26,7 +27,7 @@ describe('根入口导出', () => {
 
   it('导入根入口不会自动启用可选语法', () => {
     const engine = root.createMarkdownEngine<string>({
-      renderer: { text: (node) => [node.value] },
+      renderer: { text: (node) => node.value },
     })
     engine.write(
       '| a | b |\n| - | - |\n| 1 | 2 |\n\n$$x$$\n\n::: note\nbody\n:::\n\n<div>x</div>\n',
