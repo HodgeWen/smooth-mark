@@ -1,13 +1,23 @@
 import type { ParserExtension } from '../parser/extension'
-import { mathBlock } from './block'
-import { mathInline } from './inline'
+import { createMathBlock } from './block'
+import { createMathInline } from './inline'
+
+/** LaTeX 数学扩展配置。 */
+export interface MathOptions {
+  /** 是否同时支持 `\(...\)`（行内）与 `\[...\]`（块级）定界符；默认 true。 */
+  brackets?: boolean
+}
 
 /**
- * 创建 LaTeX 数学扩展：行内 `$...$` / `$$...$$` 与块级 `$$...$$`。
+ * 创建 LaTeX 数学扩展：行内 `$...$` / `$$...$$` / `\(...\)` 与块级 `$$...$$` / `\[...\]`。
  *
  * 基础入口默认不含数学；启用方式：
  * `createMarkdownEngine({ extensions: [math()] })`。
  */
-export function math(): ParserExtension {
-  return { block: mathBlock, inline: mathInline }
+export function math(options: MathOptions = {}): ParserExtension {
+  const brackets = options.brackets ?? true
+  return {
+    block: createMathBlock(brackets),
+    inline: createMathInline(brackets),
+  }
 }

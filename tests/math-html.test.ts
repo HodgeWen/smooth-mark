@@ -54,6 +54,32 @@ describe('LaTeX 行内数学', () => {
       { type: 'text', value: ' b$' },
     ])
   })
+
+  it('默认支持 \\(...\\)，允许首尾空白，正确处理 \\) 转义与跨行', () => {
+    expect(inline('a \\(x + y\\) b')).toMatchObject([
+      { type: 'text', value: 'a ' },
+      { type: 'mathInline', value: 'x + y', closed: true },
+      { type: 'text', value: ' b' },
+    ])
+    expect(inline('\\( x + y \\)')).toMatchObject([{ type: 'mathInline', value: ' x + y ' }])
+    // 两个反斜杠转义了第二个反斜杠，因此 \\) 不闭合；三个反斜杠时最后一个 \) 闭合。
+    expect(inline('\\(a \\\\) b\\)')).toMatchObject([{ type: 'mathInline', value: 'a \\\\) b' }])
+    expect(inline('\\(a \\\\\\) b')).toMatchObject([
+      { type: 'mathInline', value: 'a \\\\' },
+      { type: 'text', value: ' b' },
+    ])
+    expect(inline('\\(a\nb\\)')).toMatchObject([{ type: 'text', value: '(a\nb)' }])
+    expect(inline('\\(unclosed')).toMatchObject([{ type: 'text', value: '(unclosed' }])
+    expect(inline('\\(\\)')).toMatchObject([{ type: 'text', value: '()' }])
+  })
+
+  it('不干扰普通反斜杠转义与硬换行', () => {
+    expect(inline('\\*em\\* \\$5 \\\\ a\\\nb \\[x\\]')).toMatchObject([
+      { type: 'text', value: '*em* $5 \\ a' },
+      { type: 'break' },
+      { type: 'text', value: 'b [x]' },
+    ])
+  })
 })
 
 describe('LaTeX 块级数学', () => {
@@ -89,6 +115,28 @@ describe('LaTeX 块级数学', () => {
     expect(blocks('$$\nunclosed')).toMatchObject([
       { type: 'mathBlock', value: 'unclosed', closed: true },
     ])
+  })
+
+  it('默认支持 \\[...\\] 同行、跨行、中断段落、退回段落与转义边界', () => {
+    expect(blocks('\\[x + y\\]\n')).toMatchObject([
+      { type: 'mathBlock', value: 'x + y', closed: true },
+    ])
+    expect(blocks('\\[\nx + y\n\\]\n')).toMatchObject([{ type: 'mathBlock', value: 'x + y' }])
+    expect(blocks('para\n\\[\na\nb\n\\]\n')).toMatchObject([
+      { type: 'paragraph', children: [{ type: 'text', value: 'para' }] },
+      { type: 'mathBlock', value: 'a\nb', closed: true },
+    ])
+    expect(blocks('\\[x\\] tail\n')).toMatchObject([
+      { type: 'paragraph', children: [{ type: 'text', value: '[x] tail' }] },
+    ])
+    expect(blocks('\\[\nunclosed')).toMatchObject([
+      { type: 'mathBlock', value: 'unclosed', closed: true },
+    ])
+    // 偶数个反斜杠转义了最后一个反斜杠，\\] 不闭合；奇数个反斜杠时 \\\] 闭合。
+    expect(blocks('\\[\na \\\\]\nb\n\\]\n')).toMatchObject([
+      { type: 'mathBlock', value: 'a \\\\]\nb' },
+    ])
+    expect(blocks('\\[\na \\\\\\]\n')).toMatchObject([{ type: 'mathBlock', value: 'a \\\\' }])
   })
 })
 
@@ -220,16 +268,46 @@ describe('数学与 HTML 流式状态', () => {
     expect(block.closed).toBe(true)
     expect(block.value).toBe('<script>\nopen')
   })
+
+  it('未闭合 \\[...\\] 块在流式写入与嵌套引用内闭合后保持同一节点', () => {
+    const engine = createMarkdownEngine({ extensions })
+    engine.write('\\[\nx + y\n')
+    const block = engine.nodes[0] as MathBlockNode
+    expect(block).toMatchObject({ type: 'mathBlock', closed: false, value: 'x + y' })
+
+    engine.write('\\')
+    expect(block.closed).toBe(false)
+    engine.write(']\n')
+    expect(engine.nodes[0]).toBe(block)
+    expect(block.closed).toBe(true)
+    expect(block.value).toBe('x + y')
+
+    const nested = createMarkdownEngine({ extensions })
+    nested.write('> \\[\n> a + b\n')
+    const quote = nested.nodes[0] as { children: MathBlockNode[] }
+    const inner = quote.children[0]!
+    expect(inner).toMatchObject({ type: 'mathBlock', closed: false, value: 'a + b' })
+    nested.write('> \\]\n')
+    expect(quote.children[0]).toBe(inner)
+    expect(inner.closed).toBe(true)
+    expect(inner.value).toBe('a + b')
+  })
 })
 
 describe('数学与 HTML 分片一致性', () => {
   const documents = [
     [
-      'Inline $x + y$ and $$a$$ math.',
+      'Inline $x + y$ and $$a$$ and \\(u + v\\) math.',
       '',
       '$$',
       '\\int_0^1 x\\,dx',
       '$$',
+      '',
+      '\\[',
+      '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}',
+      '\\]',
+      '',
+      '\\[single line\\]',
       '',
       '<script>',
       'if (a < b) {}',
@@ -243,6 +321,7 @@ describe('数学与 HTML 分片一致性', () => {
       '',
     ].join('\n'),
     '$$\nunclosed math',
+    '\\[\nunclosed bracket math',
     '<script>\nopen',
     '$$x$$\n\n<!-- c -->\n\n<div>\na\n\nb\n',
     'para\n<div>\nx\n</div>\n\n<!--\ncomment\n-->\n',
@@ -331,6 +410,20 @@ describe('可选扩展隔离', () => {
     ])
     expect(parseBlocks('<div>\nx\n</div>\n', { extensions: [html()] }).nodes).toMatchObject([
       { type: 'htmlBlock' },
+    ])
+  })
+
+  it('math({ brackets: false }) 禁用 \\(...\\) 与 \\[...\\] 并保留 $ / $$', () => {
+    const dollarOnly = [math({ brackets: false })]
+    expect(parseInline('\\(x\\) $y$', createContext(null, dollarOnly))).toMatchObject([
+      { type: 'text', value: '(x) ' },
+      { type: 'mathInline', value: 'y' },
+    ])
+    expect(
+      parseBlocks('\\[\nx\n\\]\n\n$$\ny\n$$\n', { extensions: dollarOnly }).nodes,
+    ).toMatchObject([
+      { type: 'paragraph', children: [{ type: 'text', value: '[\nx\n]' }] },
+      { type: 'mathBlock', value: 'y' },
     ])
   })
 })

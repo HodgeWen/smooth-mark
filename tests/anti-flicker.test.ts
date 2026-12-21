@@ -9,6 +9,7 @@ import {
 } from '../src/index'
 import { gfm } from '../src/gfm'
 import { math } from '../src/math'
+import { parseBlocks } from '../src/parser'
 
 const extensions = [gfm(), math()]
 
@@ -33,6 +34,7 @@ const cases: InlineCase[] = [
   { text: 'a ~~gone~~ z', trigger: 'a ~~g', type: 'strikethrough', content: 'gone' },
   { text: 'a $x$ z', trigger: 'a $x', type: 'mathInline', content: 'x' },
   { text: 'a $$x$$ z', trigger: 'a $$x', type: 'mathInline', content: 'x' },
+  { text: 'a \\(x + y\\) z', trigger: 'a \\(x', type: 'mathInline', content: 'x + y' },
 ]
 
 describe('行内未闭合字面量模式', () => {
@@ -319,6 +321,61 @@ describe('行内未闭合乐观补全', () => {
       expect(normalize(streamed.nodes)).toEqual(normalize(reference))
     }
   })
+
+  it('optimistic 下跨行未闭合数学不误补全', () => {
+    for (const sample of ['a $x\nnext', 'a \\(x\nnext']) {
+      const engine = createMarkdownEngine({ extensions, inlineUnclosed: 'optimistic' })
+      engine.write(sample)
+      expect(firstConstruct(engine.nodes)).toBeUndefined()
+      engine.end()
+      expect(firstConstruct(engine.nodes)).toBeUndefined()
+    }
+  })
+
+  it('optimistic 快路径与检查点复用在 1 字符及随机切分下逐中间态一致', () => {
+    const samples = [
+      'a **bold** and `code` with plain words then **next** ok',
+      'a *b* c',
+      'a *',
+      'a **b**',
+      'a $x$ tail',
+      'a \\(x + y\\) tail',
+      'a ~~gone~~ tail',
+      'a [label](https://e.com) tail',
+      'start **b1** plain text here `c1` more plain text ~~s1~~ $m1$ \\(m2\\) [l1](https://a.com) end.',
+    ]
+    for (const [sampleIndex, source] of samples.entries()) {
+      const charEngine = createMarkdownEngine({ extensions, inlineUnclosed: 'optimistic' })
+      for (let end = 1; end <= source.length; end++) {
+        charEngine.write(source[end - 1]!)
+        const expected = parseBlocks(source.slice(0, end), {
+          closed: false,
+          extensions,
+          inlineUnclosed: 'optimistic',
+        }).nodes
+        expect(normalize(charEngine.nodes)).toEqual(normalize(expected))
+      }
+      charEngine.end()
+      expect(normalize(charEngine.nodes)).toEqual(normalize(parseMarkdown(source, { extensions })))
+
+      const randomEngine = createMarkdownEngine({ extensions, inlineUnclosed: 'optimistic' })
+      const nextRandom = createRandom(0x2f6e2b1 ^ sampleIndex)
+      let offset = 0
+      while (offset < source.length) {
+        const prev = offset
+        const step = 1 + Math.floor(nextRandom() * 5)
+        offset = Math.min(source.length, offset + step)
+        randomEngine.write(source.slice(prev, offset))
+        const expected = parseBlocks(source.slice(0, offset), {
+          closed: false,
+          extensions,
+          inlineUnclosed: 'optimistic',
+        }).nodes
+        expect(normalize(randomEngine.nodes)).toEqual(normalize(expected))
+      }
+      randomEngine.end()
+    }
+  })
 })
 
 function paragraphChildren(nodes: readonly BlockNode[]): readonly MarkdownNode[] {
@@ -360,4 +417,12 @@ function normalize(nodes: readonly MarkdownNode[]): unknown[] {
     }
     return record
   })
+}
+
+function createRandom(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return state / 0x100000000
+  }
 }

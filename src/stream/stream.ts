@@ -57,8 +57,6 @@ const LD_YES = 6
 
 /** 惰性标点白名单：与字母数字一起可安全直接追加的 ASCII 标点。 */
 const INERT_PUNCT = `!"#%',-./:;=?^`
-/** 非 ASCII 惰性判定：只有字母、组合标记、数字与空白，标点白名单不适用。 */
-const INERT_UNICODE = /^[\p{L}\p{M}\p{N}\s]+$/u
 
 /**
  * 尾词风险位（对应原 `hasAutolinkRisk` 的各项）：惰性追加可能补出行内构造的
@@ -92,8 +90,11 @@ interface TextTail {
   wordTail: string
 }
 
-/** 构建惰性字符查找表；返回是否整个惰性直接追加快路径可用。 */
-function buildInertTable(extensions: StreamOptions['extensions'], table: boolean[]): boolean {
+/** 构建惰性字符查找表；返回 ASCII 与非 ASCII 惰性直接追加快路径是否可用。 */
+function buildInertTable(
+  extensions: StreamOptions['extensions'],
+  table: boolean[],
+): { asciiAllowed: boolean; nonAsciiAllowed: boolean } {
   for (let code = 48; code <= 57; code++) table[code] = true
   for (let code = 65; code <= 90; code++) table[code] = true
   for (let code = 97; code <= 122; code++) table[code] = true
@@ -102,14 +103,16 @@ function buildInertTable(extensions: StreamOptions['extensions'], table: boolean
   for (let index = 0; index < INERT_PUNCT.length; index++) {
     table[INERT_PUNCT.charCodeAt(index)] = true
   }
-  let allowed = true
+  let asciiAllowed = true
+  let nonAsciiAllowed = true
   if (extensions !== undefined) {
     for (const extension of extensions) {
       const inline = extension.inline
       if (inline === undefined) continue
       // 既没声明 fastAppendSafe 又没有 triggers 的扩展无法判定不会命中惰性分片。
       if (inline.fastAppendSafe !== true && inline.triggers === undefined) {
-        allowed = false
+        asciiAllowed = false
+        nonAsciiAllowed = false
         continue
       }
       for (const chars of [inline.triggers, inline.reuseOpeners]) {
@@ -117,12 +120,12 @@ function buildInertTable(extensions: StreamOptions['extensions'], table: boolean
         for (const char of chars) {
           const code = char.charCodeAt(0)
           if (code < 128) table[code] = false
-          else if (INERT_UNICODE.test(char)) allowed = false
+          else nonAsciiAllowed = false
         }
       }
     }
   }
-  return allowed
+  return { asciiAllowed, nonAsciiAllowed }
 }
 
 /** 实体候选尾段字符：`&` 之后允许的 `#`、字母与数字。 */
@@ -178,7 +181,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   const optimisticUnclosed = options.inlineUnclosed === 'optimistic'
   /** 惰性分片字符查找表：ASCII 惰性字符为 true，减去各行内扩展声明的触发字符。 */
   const inertTable: boolean[] = Array.from({ length: 128 }, () => false)
-  const inertAppendAllowed = buildInertTable(options.extensions, inertTable)
+  const inertFlags = buildInertTable(options.extensions, inertTable)
+  const inertAppendAllowed = inertFlags.asciiAllowed
+  const nonAsciiInertAllowed = inertFlags.nonAsciiAllowed
   /**
    * 活跃尾段 `[activeStart, totalLength)` 的分段存储：按写入顺序的扁平字符串，
    * `partStarts[i]` 是 `parts[i]` 在完整输入中的起始偏移。只追加与裁剪，不拼接。
@@ -258,10 +263,17 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     source: string
     hint: InlineReuseHint
   } | null = null
+  /** 活跃叶子（段落、标题、顶层表格末格）的行内复用提示，供 optimistic 惰性追加判定。 */
+  let activeLeafHint: {
+    node: ParagraphNode | HeadingNode | TableCellNode
+    hint: InlineReuseHint
+  } | null = null
   /** 最后一个文本节点的尾部状态；解析或行内重解析后置空，惰性追加时增量更新。 */
   let textTail: TextTail | null = null
   /** 右脊柱末端的数学/HTML 块值是否与当前行的行内内容同步；每次完整解析后重算。 */
   let rawSync = false
+  /** 顶层未闭合数学块的定界符类型：0 未知/嵌套，1 双美元，2 方括号。 */
+  let activeMathKind: 0 | 1 | 2 = 0
   /**
    * 活跃右脊柱末端未闭合围栏代码块的逐行快路径状态。
    *
@@ -291,7 +303,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
    */
   function parseTail(final: boolean): boolean {
     activeInline = null
+    activeLeafHint = null
     activeFence = null
+    activeMathKind = 0
     textTail = null
     stats.reparseCount++
     const base = frozenCount
@@ -346,11 +360,16 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       return removed
     }
 
-    // 末行未结束时，最后两个顶层块都可能因该行改写而合并或重解释。
+    // 末行未结束且末块未跨行时，最后两个顶层块都可能因该行改写而合并或重解释；
+    // 若倒数第二块已闭合并且末块已跨过首行换行，则未完成末行不可能回溯改写前驱块。
     const unsettled = !final && totalLength > 0 && !atLineStart
+    const lastStart = result.starts[result.nodes.length - 1]!
+    const prevNode = result.nodes.length >= 2 ? result.nodes[result.nodes.length - 2]! : undefined
+    const lastBlockCrossedLine =
+      prevNode !== undefined && prevNode.closed && source.indexOf('\n', lastStart) >= 0
     const activeCount = final
       ? result.nodes.length
-      : unsettled
+      : unsettled && !lastBlockCrossedLine
         ? Math.min(2, result.nodes.length)
         : 1
     const freezeCount = result.nodes.length - activeCount
@@ -567,18 +586,18 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   }
 
   /**
-   * 惰性分片：ASCII 按查找表，含非 ASCII 字符时保持纯文本判定
-   * （字母/组合标记/数字/空白），标点白名单不适用。
+   * 惰性分片：ASCII 按查找表，非 ASCII 按扩展触发字符判定。
+   * 单遍按码点扫描，零正则开销，且中英混排时 ASCII 标点仍走查找表。
    */
   function isInertChunk(chunk: string): boolean {
-    if (chunk.indexOf('\n') >= 0 || chunk.indexOf('\r') >= 0) return false
     for (let index = 0; index < chunk.length; index++) {
       const code = chunk.charCodeAt(index)
+      if (code === 10 || code === 13) return false
       if (code < 128) {
         if (!inertTable[code]) return false
-        continue
+      } else if (!nonAsciiInertAllowed) {
+        return false
       }
-      return INERT_UNICODE.test(chunk)
     }
     return true
   }
@@ -595,7 +614,6 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     leading: string,
     inlineBreak: 0 | 1 | 2,
   ): boolean {
-    if (optimisticUnclosed) return false
     if (nodes.length === 0) return false
     if (linkDefState === LD_YES) return false
 
@@ -729,12 +747,18 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         } else {
           const lineEnd = lineContentEnd(rawLine, rawLine.length, 0)
           if (lineEnd > 0) {
-            if (couldBeFenceClosing(rawLine, lineEnd, marker)) return false
-            const content = fencePartialContent(rawLine, lineEnd, indent)
-            if (content === null) return false
-            partial = content
-            safe = true
-            pendingCR = lineEnd !== rawLine.length
+            if (couldBeFenceClosing(rawLine, lineEnd, marker)) {
+              if (isFenceClosing(rawLine, 0, lineEnd, marker, size, 0)) return false
+              if (indent !== 0 || lineEnd !== rawLine.length) return false
+              partial = rawLine
+              safe = false
+            } else {
+              const content = fencePartialContent(rawLine, lineEnd, indent)
+              if (content === null) return false
+              partial = content
+              safe = true
+              pendingCR = lineEnd !== rawLine.length
+            }
           }
         }
       }
@@ -781,7 +805,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       if (current.closed) return false
       path.push(current)
       if (current.type === 'mathBlock') {
-        if (containsDollar(chunk)) return false
+        const hasDelimiter =
+          activeMathKind === 1 ? containsCharCode(chunk, 36) : containsMathDelimiter(chunk)
+        if (hasDelimiter) return false
         if (lineStart) {
           // 容器内的行带前缀，需由完整解析剥离。
           if (path.length > 1 || current.value.length === 0) return false
@@ -890,6 +916,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
    */
   function refreshActiveInline(): void {
     activeInline = null
+    activeLeafHint = null
+    activeMathKind = 0
     rawSync = false
     continuableNode = null
     const path: MarkdownNode[] = []
@@ -897,6 +925,15 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     while (current !== undefined) {
       if (current.closed) return
       if (current.type === 'mathBlock' || current.type === 'htmlBlock') {
+        if (current.type === 'mathBlock' && path.length === 0 && nodes.length - frozenCount === 1) {
+          const first = firstActiveLine()
+          let pos = 0
+          while (pos < first.length && pos < 3 && first.charCodeAt(pos) === 32) pos++
+          const c0 = first.charCodeAt(pos)
+          const c1 = first.charCodeAt(pos + 1)
+          if (c0 === 36 && c1 === 36) activeMathKind = 1
+          else if (c0 === 92 && c1 === 91) activeMathKind = 2
+        }
         rawSync = rawBlockSync(current, path.length > 0)
         return
       }
@@ -909,6 +946,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         const hint = lastInlineReuse[lastInlineReuse.length - 1]
         if (source === undefined || hint === undefined || hint.source !== source) return
         activeInline = { node: current, path, source, hint }
+        activeLeafHint = { node: current, hint }
         return
       }
       if (current.type === 'heading') {
@@ -918,6 +956,33 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         if (text !== '' && line.endsWith(text, line.length - lineTrail.length)) {
           continuableNode = current
           continuableLine = lineOrdinal
+          const hint = lastInlineReuse[lastInlineReuse.length - 1]
+          if (hint !== undefined && hint.closed === current.closed) {
+            activeLeafHint = { node: current, hint }
+          }
+        }
+        return
+      }
+      if (current.type === 'table') {
+        if (path.length === 0 && lineLastNonWS !== 124) {
+          const row = current.children[current.children.length - 1]
+          if (row !== undefined && !row.closed) {
+            const cells = lineBlank ? 1 : cellCount
+            const colCount = current.align.length
+            if (cells >= 1 && cells <= colCount) {
+              const cell = row.children[cells - 1]
+              const hintIndex = lastInlineReuse.length - colCount + (cells - 1)
+              const hint = hintIndex >= 0 ? lastInlineReuse[hintIndex] : undefined
+              if (
+                cell !== undefined &&
+                !cell.closed &&
+                hint !== undefined &&
+                hint.closed === cell.closed
+              ) {
+                activeLeafHint = { node: cell, hint }
+              }
+            }
+          }
         }
         return
       }
@@ -928,15 +993,12 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     }
   }
 
-  /** 段落规范化源码末行以字母开头且当前行以其结尾。 */
+  /** 段落规范化源码末行已不可能演化为块标记，且当前行以其结尾。 */
   function paragraphContinues(source: string): boolean {
     const lastBreak = source.lastIndexOf('\n')
     const lastLine = lastBreak < 0 ? source : source.slice(lastBreak + 1)
     if (lastLine === '' || !line.endsWith(lastLine)) return false
-    const code = lastLine.charCodeAt(0)
-    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return true
-    if (code < 128) return false
-    return /^\p{L}/u.test(lastLine)
+    return cannotBecomeBlockMarker(lastLine)
   }
 
   /**
@@ -952,8 +1014,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     const lastLine = value.slice(value.lastIndexOf('\n') + 1)
     if (!nested) return value === line || value.endsWith('\n' + line)
     if (node.type !== 'mathBlock' || lastLine === '' || !line.endsWith(lastLine)) return false
-    // 数学块的一行里出现 `$$` 即已闭合或暂定闭合，后缀关系不可信。
-    return !line.includes('$$')
+    // 数学块的一行里出现 `$$` 或 `\]` 即已闭合或暂定闭合，后缀关系不可信。
+    return !line.includes('$$') && !line.includes('\\]')
   }
 
   /**
@@ -962,7 +1024,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
    */
   function tryAppendInline(chunk: string, lineStart: boolean): boolean {
     textTail = null
-    if (optimisticUnclosed || activeInline === null) return false
+    if (activeInline === null) return false
     const { node, path, source, hint } = activeInline
     if (node.closed) return false
     if (!source.startsWith(hint.source)) return false
@@ -1003,6 +1065,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     }
     touchPath(path)
     activeInline = { node: adopted, path, source: nextSource, hint: captured }
+    activeLeafHint = { node: adopted, hint: captured }
     // 当前行仍是规范化末行的后缀（行首续行来自 isSafeParagraphLineStart 的字母判定），
     // 行中续接记录随叶子对象替换而更新。
     continuableNode = adopted
@@ -1018,6 +1081,14 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     inlineBreak: 0 | 1 | 2,
   ): boolean {
     if (!inertAppendAllowed || inlineBreak === 2) return false
+    if (
+      optimisticUnclosed &&
+      (activeLeafHint === null ||
+        activeLeafHint.node !== leaf ||
+        !activeLeafHint.hint.inertAppendSafe)
+    ) {
+      return false
+    }
     const children = leaf.children
     const last = children[children.length - 1]
     let addition: string
@@ -1062,7 +1133,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       return true
     }
     const visible = end === addition.length ? addition : addition.slice(0, end)
-    const separated = startsWithWhitespace(visible)
+    const separated = isAsciiWhitespaceStart(visible)
     // 惰性追加自身可能补出裸链接形态（`scheme://` 与 `www.`，起点要求前字符非
     // 词字符，段首/空白/标点后都成立），无论追加前的尾词如何都必须退回完整解析。
     const lowerVisible = visible.toLowerCase()
@@ -1073,7 +1144,10 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       if (!separated && textTailRisky(textTail)) return false
       // 行内复用提示持有上一次解析产出的节点对象，其中对账后成为活节点的最后一个
       // 文本节点在被原地追加前换成改写前的快照，提示始终是那一轮解析的不可变结果。
-      const hint = lastInlineReuse[lastInlineReuse.length - 1]
+      const hint =
+        activeLeafHint !== null && activeLeafHint.node === leaf
+          ? activeLeafHint.hint
+          : lastInlineReuse[lastInlineReuse.length - 1]
       if (hint !== undefined && hint.nodes[hint.nodes.length - 1] === last) {
         hint.nodes[hint.nodes.length - 1] = { ...last }
       }
@@ -1371,7 +1445,6 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     // 行首（前行只有空白）时续行剥掉行首空白，换行状态取自上一行的换行类别。
     const atLineHead = wasAtLineStart || wasLineBlank
     if (
-      !optimisticUnclosed &&
       !chunkBreak &&
       isInertChunk(chunk) &&
       // 行首续行时惰性标点也可能开启块结构（`- ` 列表、`>` 引用、`#` 标题等），
@@ -1433,7 +1506,9 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     changes = []
     lastInlineReuse = []
     activeInline = null
+    activeLeafHint = null
     activeFence = null
+    activeMathKind = 0
     stats.reparsedNodeCount = 0
     stats.createdNodeCount = 0
     stats.reparseCount = 0
@@ -1470,8 +1545,8 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
 /**
  * 顶层段落续行的首字符是否不可能开启块级结构。
  *
- * 行首（至多 3 个空格）为字母时，后续字符无论是什么都不会构成
- * 标题、列表、引用、围栏、HTML、数学或容器等块起始。
+ * 行首（至多 3 个空格）为 ASCII 字母或任意非 ASCII 字符时，后续字符无论是什么
+ * 都不会构成标题、列表、引用、围栏、HTML、数学或容器等块起始。
  */
 function isSafeParagraphLineStart(chunk: string): boolean {
   let index = 0
@@ -1487,9 +1562,58 @@ function isSafeParagraphLineStart(chunk: string): boolean {
   }
   if (index >= chunk.length) return false
   const code = chunk.charCodeAt(index)
-  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return true
-  if (code < 128) return false
-  return /^\p{L}$/u.test(String.fromCodePoint(chunk.codePointAt(index)!))
+  return code >= 128 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+/**
+ * 判定段落末行是否已不可能通过行尾追加演化为任何块级起始标记。
+ * 放行 `**加粗**：`、`` `code` ``、`100%` 及非 ASCII 开头行，避免整行打穿快路径。
+ */
+function cannotBecomeBlockMarker(lastLine: string): boolean {
+  const code = lastLine.charCodeAt(0)
+  if (code >= 128 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return true
+  if (code === 42 || code === 95) {
+    if (lastLine.length < 2) return false
+    if (code === 42 && isSpaceOrTab(lastLine.charCodeAt(1))) return false
+    for (let index = 1; index < lastLine.length; index++) {
+      const next = lastLine.charCodeAt(index)
+      if (next !== code && next !== 32 && next !== 9) return true
+    }
+    return false
+  }
+  if (code === 96 || code === 126) {
+    let run = 1
+    while (run < lastLine.length && lastLine.charCodeAt(run) === code) run++
+    return run < 3 && lastLine.length > run
+  }
+  if (code >= 48 && code <= 57) {
+    let index = 1
+    while (index < lastLine.length && index < 9) {
+      const next = lastLine.charCodeAt(index)
+      if (next < 48 || next > 57) break
+      index++
+    }
+    if (index >= lastLine.length) return false
+    const sep = lastLine.charCodeAt(index)
+    if (sep !== 46 && sep !== 41) return true
+    return index + 1 < lastLine.length && !isSpaceOrTab(lastLine.charCodeAt(index + 1))
+  }
+  switch (code) {
+    case 35: // #
+    case 45: // -
+    case 61: // =
+    case 43: // +
+    case 62: // >
+    case 60: // <
+    case 36: // $
+    case 92: // \
+    case 58: // :
+    case 124: // |
+    case 91: // [
+      return false
+    default:
+      return true
+  }
 }
 
 /** 行内节点的全部文本内容；heading 没有规范化源码，用它判断当前行是否已在标题内容中。 */
@@ -1503,11 +1627,10 @@ function inlineTextValue(nodes: readonly MarkdownNode[]): string {
   return text
 }
 
-function startsWithWhitespace(chunk: string): boolean {
+/** 是否以 ASCII 空白开头；与 GFM 裸链接终止规则（code <= 32）保持一致。 */
+function isAsciiWhitespaceStart(chunk: string): boolean {
   const code = chunk.charCodeAt(0)
-  if (code === 32 || code === 9 || code === 10 || code === 13) return true
-  if (code < 160) return false
-  return /\s/u.test(chunk[0]!)
+  return code === 32 || code === 9 || code === 10 || code === 13
 }
 
 /** GFM 裸链接尾部会剥离的标点（含失衡右括号与实体分号）。 */
@@ -1555,10 +1678,19 @@ function hangsAfterAutolink(nodes: readonly InlineNode[], nodeCount: number): bo
   return nodes[nodeCount - 2]?.type === 'autolink'
 }
 
-/** 是否包含数学定界符；按码点判断，避免可选语法字面量进入基础产物。 */
-function containsDollar(chunk: string): boolean {
+/** 是否包含指定 ASCII 字符码点（如美元符 36），避免可选语法字面量进入基础产物。 */
+function containsCharCode(chunk: string, target: number): boolean {
   for (let index = 0; index < chunk.length; index++) {
-    if (chunk.charCodeAt(index) === 36) return true
+    if (chunk.charCodeAt(index) === target) return true
+  }
+  return false
+}
+
+/** 是否包含数学定界符字符（`$`、`\`、`]`）；按码点判断，避免可选语法字面量进入基础产物。 */
+function containsMathDelimiter(chunk: string): boolean {
+  for (let index = 0; index < chunk.length; index++) {
+    const code = chunk.charCodeAt(index)
+    if (code === 36 || code === 92 || code === 93) return true
   }
   return false
 }

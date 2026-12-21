@@ -775,3 +775,237 @@ describe('中间态一致性（回归）', () => {
     }
   })
 })
+
+describe('中文惰性快路径与 AI 语料热路径优化', () => {
+  const allExtensions = [gfm(), math(), html(), container()]
+
+  it('中文标点与中英混排在 literal 与 optimistic 下零重解析且中间态一致', () => {
+    const pieces = [
+      '网关',
+      '在高并发（并发 8,000+）下',
+      '出现明显掉帧，',
+      '包括 UTF-8/UTF-16 边界、',
+      '“表格闪烁”；',
+      '建议将耗时压在 16.7ms！',
+      '详见《设计规范》：「先测量」→再优化，',
+      '成本 ≤ 10%–20%？',
+      '结论。',
+    ]
+    const source = pieces.join('')
+    for (const inlineUnclosed of ['literal', 'optimistic'] as const) {
+      const engine = createMarkdownEngine({ extensions: allExtensions, inlineUnclosed })
+      const stats = readStreamStats(engine)!
+      engine.write(pieces[0]!)
+      const baseline = stats.reparseCount
+      let written = pieces[0]!.length
+
+      for (let index = 1; index < pieces.length; index++) {
+        const piece = pieces[index]!
+        engine.write(piece)
+        written += piece.length
+        expect(stats.reparseCount, `${inlineUnclosed}: ${piece}`).toBe(baseline)
+        if (inlineUnclosed === 'literal') {
+          expectMatchesPrefix(engine, source.slice(0, written), allExtensions)
+        }
+      }
+      engine.end()
+      expect(normalize(engine.nodes)).toEqual(
+        normalize(parseMarkdown(source, { extensions: allExtensions })),
+      )
+    }
+  })
+
+  it('全角空格紧跟 GFM 裸 URL 仍与全量解析一致', () => {
+    const source = '访问 https://example.com\u3000继续阅读。'
+    const engine = createMarkdownEngine({ extensions: [gfm()] })
+    engine.write('访问 https://example.com')
+    engine.write('\u3000继续阅读。')
+    engine.end()
+
+    expect(normalize(engine.nodes)).toEqual(
+      normalize(parseMarkdown(source, { extensions: [gfm()] })),
+    )
+  })
+
+  it('加粗、行内代码、数字开头的段落行中续接零重解析', () => {
+    const cases = [
+      { head: '**执行摘要**：', tail: ['通过压测确认', '瓶颈集中于此，', '目标降低耗时。'] },
+      { head: '- **协议层**：', tail: ['分片大小抖动、', '跨边界与滞后。'] },
+      { head: '`code` ', tail: ['后面紧跟', '中文说明，', '不打穿快路径。'] },
+      { head: '100% ', tail: ['流量切换完成后', '观察 P99 指标。'] },
+    ]
+    for (const { head, tail } of cases) {
+      const engine = createMarkdownEngine({ extensions: allExtensions })
+      const stats = readStreamStats(engine)!
+      engine.write(head)
+      const baseline = stats.reparseCount
+      let prefix = head
+      for (const piece of tail) {
+        engine.write(piece)
+        prefix += piece
+        expect(stats.reparseCount, `${head}${piece}`).toBe(baseline)
+        expectMatchesPrefix(engine, prefix, allExtensions)
+      }
+      engine.end()
+      expect(normalize(engine.nodes)).toEqual(
+        normalize(parseMarkdown(prefix, { extensions: allExtensions })),
+      )
+    }
+  })
+
+  it('optimistic 模式下标题与表格单元格纯中文续接零重解析且保留防闪烁', () => {
+    const headingEngine = createMarkdownEngine({
+      extensions: allExtensions,
+      inlineUnclosed: 'optimistic',
+    })
+    const headingStats = readStreamStats(headingEngine)!
+    headingEngine.write('## 高并发')
+    const headingBaseline = headingStats.reparseCount
+    headingEngine.write('流式对话网关，')
+    headingEngine.write('架构优化方案。')
+    expect(headingStats.reparseCount).toBe(headingBaseline)
+    headingEngine.end()
+    expect(normalize(headingEngine.nodes)).toEqual(
+      normalize(
+        parseMarkdown('## 高并发流式对话网关，架构优化方案。', { extensions: allExtensions }),
+      ),
+    )
+
+    // 表格单元格纯中文续接零重解析
+    const tableHead = '| 指标项 | 调优前 | 调优后 |\n| :--- | :---: | ---: |\n| 首字延'
+    const tableEngine = createMarkdownEngine({
+      extensions: allExtensions,
+      inlineUnclosed: 'optimistic',
+    })
+    const tableStats = readStreamStats(tableEngine)!
+    tableEngine.write(tableHead)
+    const tableBaseline = tableStats.reparseCount
+    tableEngine.write('迟，')
+    tableEngine.write('（TTFT）')
+    expect(tableStats.reparseCount).toBe(tableBaseline)
+    tableEngine.end()
+    expect(normalize(tableEngine.nodes)).toEqual(
+      normalize(parseMarkdown(`${tableHead}迟，（TTFT）`, { extensions: allExtensions })),
+    )
+
+    // 未闭合行内加粗仍正常防闪烁，不误走惰性追加
+    const boldEngine = createMarkdownEngine({
+      extensions: allExtensions,
+      inlineUnclosed: 'optimistic',
+    })
+    boldEngine.write('## **未闭')
+    boldEngine.write('合标题')
+    expect(collectTypes(boldEngine.nodes)).toContain('strong')
+  })
+
+  it('围栏代码块缩进空格续行零重解析且缩进闭合围栏正确闭合', () => {
+    const source = '```ts\nconst a = 1\n  const b = 2\n  ```\n'
+    const engine = createMarkdownEngine()
+    const stats = readStreamStats(engine)!
+    engine.write('```ts\n')
+    const baseline = stats.reparseCount
+    for (const piece of ['const a = 1\n', '  ', 'const b = 2\n']) {
+      engine.write(piece)
+      expect(stats.reparseCount, JSON.stringify(piece)).toBe(baseline)
+    }
+    engine.write('  ')
+    expect(stats.reparseCount).toBe(baseline)
+    engine.write('```\n')
+    engine.end()
+    expect(normalize(engine.nodes)).toEqual(normalize(parseMarkdown(source)))
+  })
+
+  it('前驱表格闭合后 $$ 数学块跨首行换行即冻结前驱块且 LaTeX 反斜杠零重解析', () => {
+    const table = '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n'
+    const mathOpen = '$$\n'
+    const parts = ['\\text{Throughput}', ' = \\frac{N}{', '1 + [x]}']
+    const mathClose = '\n$$\n'
+    const source = table + mathOpen + parts.join('') + mathClose
+
+    const engine = createMarkdownEngine({ extensions: allExtensions })
+    const stats = readStreamStats(engine)!
+    engine.write(table + mathOpen)
+    const tableNode = engine.nodes[0]!
+    expect(tableNode.closed).toBe(true)
+    // 块值仍为空时首片退回完整解析以区分「无内容行」与「刚结束空行」；此后含 \ 与 ] 的分片零重解析。
+    engine.write(parts[0]!)
+    const baseline = stats.reparseCount
+    for (let index = 1; index < parts.length; index++) {
+      const part = parts[index]!
+      engine.write(part)
+      expect(stats.reparseCount, JSON.stringify(part)).toBe(baseline)
+    }
+    engine.write(mathClose)
+    engine.end()
+    expect(normalize(engine.nodes)).toEqual(
+      normalize(parseMarkdown(source, { extensions: allExtensions })),
+    )
+  })
+
+  it('中英混排综合文档在变长分片下 literal 与 optimistic 终态与全量一致', () => {
+    const section = [
+      '# 高并发 AI 流式网关优化方案',
+      '',
+      '::: thinking',
+      '用户反馈在高峰期（并发 8,000+ 长连接）下，前端渲染出现明显掉帧、表格闪烁与延迟飙升。',
+      '- **协议层**：SSE 分片大小抖动、跨 UTF-8/UTF-16 边界。',
+      '- **解析层**：逐片全量重解析会退化为 $O(n^2)$，建议压在 `16.7ms` 以内。',
+      ':::',
+      '',
+      '**执行摘要**：通过压测确认瓶颈集中于 *整树重建* 与 ~~无上限缓冲~~，详见 [规范](https://example.com/spec) 与 https://status.example.com 。',
+      '',
+      '## 1. 关键指标与代码',
+      '',
+      '100% 切换至新链路后，观察 P99 首字延迟（TTFT）。',
+      '',
+      '| 指标项 | 调优前 | 调优后 |',
+      '| :--- | :---: | ---: |',
+      '| 首字延迟 | 610 ms | 280 ms |',
+      '| 小包占比 | 74.2% | **18.5%** |',
+      '',
+      '```ts',
+      'export function flush(buf: string) {',
+      '  if (buf.length === 0) return',
+      '  return buf.trim()',
+      '}',
+      '```',
+      '',
+      '$$',
+      '\\text{Throughput} = \\frac{N}{1 + [x]}',
+      '$$',
+      '',
+      '<details>',
+      '<summary>参数说明</summary>',
+      '',
+      '同时启用 <kbd>HTTP/2</kbd> 与 <mark>proxy_buffering off</mark>。',
+      '',
+      '</details>',
+      '',
+    ].join('\n')
+    const source = section.repeat(4)
+    let state = 20260417
+    const chunks: string[] = []
+    let cursor = 0
+    while (cursor < source.length) {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      const span = 2 + ((state >>> 0) % 13)
+      let end = Math.min(source.length, cursor + span)
+      if (end < source.length) {
+        const code = source.charCodeAt(end - 1)
+        if (code >= 0xd800 && code <= 0xdbff) end++
+      }
+      chunks.push(source.slice(cursor, end))
+      cursor = end
+    }
+    const expected = normalize(parseMarkdown(source, { extensions: allExtensions }))
+
+    for (const inlineUnclosed of ['literal', 'optimistic'] as const) {
+      const engine = createMarkdownEngine({ extensions: allExtensions, inlineUnclosed })
+      for (const chunk of chunks) engine.write(chunk)
+      engine.end()
+      expect(normalize(engine.nodes), inlineUnclosed).toEqual(expected)
+    }
+  })
+})

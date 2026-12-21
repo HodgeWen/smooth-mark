@@ -104,7 +104,7 @@ export function parseInline(
   /** 策略开启时对未闭合语法按缓冲区末尾补全，块闭合后保持同一解释。 */
   const optimistic = context.inlineUnclosed === 'optimistic'
   const inlineExtensions = context.inlineExtensions
-  const streamReuse = options.streamReuse === true && context.trackStreamState && !optimistic
+  const streamReuse = options.streamReuse === true && context.trackStreamState
   let reused: InlineReuseHint | null = null
   if (streamReuse && context.inlineReuse !== null) {
     const hints = context.inlineReuse
@@ -129,6 +129,7 @@ export function parseInline(
         source,
         closed,
         definitions: reused.definitions,
+        inertAppendSafe: reused.inertAppendSafe,
         nodes: copies,
         checkpoints: reused.checkpoints,
       })
@@ -214,6 +215,7 @@ export function parseInline(
           if (optimistic) {
             const unclosed = matchUnclosedCodeSpan(source, index)
             if (unclosed !== null) {
+              dirty = true
               buffer = flushTextBuffer(nodes, context, buffer, closed)
               trailingLiteralWhitespace = 0
               nodes.push(
@@ -238,6 +240,7 @@ export function parseInline(
       case CHAR_OPEN_BRACKET: {
         const link = parseLinkOrImage(source, index, context, closed, false)
         if (link !== null) {
+          if (link.unclosed) dirty = true
           buffer = flushTextBuffer(nodes, context, buffer, closed)
           trailingLiteralWhitespace = 0
           nodes.push(link.node)
@@ -254,6 +257,7 @@ export function parseInline(
         if (index + 1 < length && source.charCodeAt(index + 1) === CHAR_OPEN_BRACKET) {
           const image = parseLinkOrImage(source, index + 1, context, closed, true)
           if (image !== null) {
+            if (image.unclosed) dirty = true
             buffer = flushTextBuffer(nodes, context, buffer, closed)
             trailingLiteralWhitespace = 0
             nodes.push(image.node)
@@ -330,6 +334,7 @@ export function parseInline(
             delimiterFlanking(source, index, runEnd, code).canClose
           ) {
             // 末尾不足长度的闭合串视为最终闭合串的前半段，按开启符剩余长度补全。
+            dirty = true
             const closer = createSyntheticCloser(context, code, opener.length, closed, tail)
             nodes.push(closer.node)
             tail = closer
@@ -376,6 +381,7 @@ export function parseInline(
     buffer = buffer.slice(0, buffer.length - trailingLiteralWhitespace)
   }
   buffer = flushTextBuffer(nodes, context, buffer, closed)
+  const hadTail = tail !== null
   if (optimistic) closeOpenDelimiters(context, nodes, tail, closed)
   mergeTextNodes(nodes)
   if (streamReuse) {
@@ -383,6 +389,7 @@ export function parseInline(
       source,
       closed,
       definitions: context.definitionOrder.length,
+      inertAppendSafe: !dirty && !hadTail && !afterExtension,
       nodes,
       checkpoints: checkpoints ?? [],
     })
@@ -881,6 +888,8 @@ interface ParsedLinkNode {
   node: LinkNode | ImageNode
   /** 整个链接/图片构造之后的位置。 */
   end: number
+  /** 是否通过 `optimistic` 策略补全未闭合的目标。 */
+  unclosed: boolean
 }
 
 /**
@@ -902,6 +911,7 @@ function parseLinkOrImage(
   let destination = ''
   let title: string | null = null
   let end = -1
+  let unclosed = false
 
   if (source.charCodeAt(after) === CHAR_OPEN_PAREN) {
     const inline = matchInlineLink(source, after, context.decodeEntity)
@@ -937,6 +947,7 @@ function parseLinkOrImage(
       destination = target.destination
       title = target.title
       end = source.length
+      unclosed = true
     }
   }
 
@@ -954,7 +965,7 @@ function parseLinkOrImage(
   const node: LinkNode | ImageNode = image
     ? { id, version: 0, closed, type: 'image', destination, title, children }
     : { id, version: 0, closed, type: 'link', destination, title, children }
-  return { node, end }
+  return { node, end, unclosed }
 }
 
 function lookupDefinition(context: ParseContext, rawLabel: string) {

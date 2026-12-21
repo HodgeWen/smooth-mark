@@ -17,6 +17,8 @@ export interface InlineReuseHint {
   closed: boolean
   /** 解析时已登记的链接引用定义数量，避免不同定义上下文误用。 */
   definitions: number
+  /** 解析结束时不存在未闭合构造、未消费定界符或末尾扩展节点，允许惰性直接追加。 */
+  inertAppendSafe: boolean
   nodes: InlineNode[]
   checkpoints: InlineReuseCheckpoint[]
 }

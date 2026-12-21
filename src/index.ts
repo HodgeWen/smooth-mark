@@ -10,6 +10,7 @@ export type {
 } from './event-stream'
 export { gfm } from './gfm'
 export { math } from './math'
+export type { MathOptions } from './math'
 export { html } from './html'
 export { container } from './container'
 export type { ContainerRule } from './container'
