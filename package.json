@@ -1,6 +1,6 @@
 {
   "name": "smooth-mark",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "超轻量、零运行时依赖、框架无关的流式与全量 Markdown 解析及渲染分发引擎",
   "license": "MIT",
   "repository": {
