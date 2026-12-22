@@ -1,7 +1,15 @@
-import type { ParserExtension } from '../parser/extension'
 import type { BlockNode, MarkdownNode } from './node'
 import type { StreamPatch } from './patch'
 import type { FallbackRenderer, Renderer } from './renderer'
+
+declare const EXTENSION_BRAND: unique symbol
+
+/**
+ * 可选语法扩展句柄，由 `gfm()`、`math()`、`html()`、`container()` 等内置工厂创建。
+ */
+export interface ParserExtension {
+  readonly [EXTENSION_BRAND]: true
+}
 
 /** 命名实体解码钩子：参数为不含 `&` 与 `;` 的实体名，返回替换文本或用 null 表示未知。 */
 export type DecodeEntity = (name: string) => string | null
@@ -22,7 +30,7 @@ export interface ParseOptions {
   extensions?: readonly ParserExtension[]
 }
 
-/** 渲染选项；全量与流式共用。 */
+/** 渲染选项；用于 `createMarkdownRenderer`。 */
 export interface RenderOptions<T> {
   /** 按节点类型声明的渲染函数；未声明的类型走 fallback 或默认兜底。 */
   renderer?: Partial<Renderer<T>>
@@ -33,21 +41,21 @@ export interface RenderOptions<T> {
    * 未提供时字符串子结果自动拼接，单子节点直接透传，其余情况报错。
    */
   combine?: (items: readonly T[]) => T
-  /** 是否按节点与版本的对应关系缓存渲染产物；默认开启。 */
+  /** 是否按节点对象与版本缓存渲染产物；默认开启。 */
   cache?: boolean
 }
 
 /** 流式引擎创建选项。 */
-export interface EngineOptions<T> extends ParseOptions, RenderOptions<T> {
+export interface EngineOptions extends ParseOptions {
   /** 行内未闭合语法策略；默认 `literal`，`optimistic` 用于流式防闪烁。 */
   inlineUnclosed?: InlineUnclosedPolicy
   /** 是否记录结构化增量指令；默认开启，关闭时 `patches` 为空且不分配指令对象。 */
   trackPatches?: boolean
 }
 
-/** 共享渲染器：同一套节点树到 `T` 的分发、兜底与缓存。 */
+/** 共享渲染器：同一套节点树到 `T` 的分发、兜底与按节点版本缓存。 */
 export interface MarkdownRenderer<T> {
-  /** 渲染整棵节点树，每个输入顶层节点对应一个单值结果；按输入数组引用缓存。 */
+  /** 渲染节点列表，每个输入节点对应一个单值结果；未变节点直接命中按节点与版本缓存。 */
   render(nodes: readonly MarkdownNode[]): T[]
   /** 渲染单个节点，返回单值结果；按节点对象与版本缓存。 */
   renderNode(node: MarkdownNode): T
@@ -58,21 +66,17 @@ export interface MarkdownRenderer<T> {
 }
 
 /** 流式 Markdown 引擎的公开契约。 */
-export interface MarkdownEngine<T> {
+export interface MarkdownEngine {
   /** 当前解析出的块级节点树。 */
   readonly nodes: readonly BlockNode[]
-  /** 本次 `write` / `end` 产生的结构化增量指令。 */
+  /** 本次 `write` / `end` 产生的结构化增量指令；`trackPatches=false` 时恒为空。 */
   readonly patches: readonly StreamPatch[]
+  /** 单调递增的流修订号：节点内容/版本变化、顶层块增删替换或 `reset()` 时递增。 */
+  readonly revision: number
   /** 增量追加文本分片。 */
   write(chunk: string): void
-  /** 结束当前流并闭合节点。 */
+  /** 结束当前流并闭合所有活跃节点。 */
   end(): void
   /** 清空全部输入与解析状态。 */
   reset(): void
-  /** 按渲染函数表渲染当前节点树。 */
-  render(): T[]
-  /** 按渲染函数表渲染单个节点，返回单值结果。 */
-  renderNode(node: MarkdownNode): T
-  /** 清除渲染产物缓存。 */
-  invalidate(): void
 }

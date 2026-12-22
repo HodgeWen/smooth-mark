@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   container,
   createMarkdownEngine,
+  createMarkdownRenderer,
   gfm,
   html,
   math,
@@ -120,7 +121,7 @@ class PatchReplay {
 }
 
 function drive(
-  engine: ReturnType<typeof createMarkdownEngine<string>>,
+  engine: ReturnType<typeof createMarkdownEngine>,
   replay: PatchReplay,
   chunk: string,
 ): readonly StreamPatch[] {
@@ -132,7 +133,7 @@ function drive(
 }
 
 function finish(
-  engine: ReturnType<typeof createMarkdownEngine<string>>,
+  engine: ReturnType<typeof createMarkdownEngine>,
   replay: PatchReplay,
 ): readonly StreamPatch[] {
   engine.end()
@@ -144,7 +145,7 @@ function finish(
 
 describe('StreamPatch 文本增量', () => {
   it('段落纯文本追加产出 appendText，尾随空白不产出', () => {
-    const engine = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const engine = createMarkdownEngine()
     const replay = new PatchReplay()
     drive(engine, replay, 'hello')
     const paragraph = engine.nodes[0] as ParagraphNode
@@ -163,7 +164,7 @@ describe('StreamPatch 文本增量', () => {
   })
 
   it('新建 TextNode 时产出 updateBlock 而不是 appendText', () => {
-    const engine = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const engine = createMarkdownEngine()
     const replay = new PatchReplay()
     drive(engine, replay, '**a**')
     const paragraph = engine.nodes[0] as ParagraphNode
@@ -180,7 +181,7 @@ describe('StreamPatch 文本增量', () => {
   })
 
   it('围栏代码块纯追加 appendText、占位换行前插入 replaceText', () => {
-    const engine = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const engine = createMarkdownEngine()
     const replay = new PatchReplay()
     drive(engine, replay, '```ts\n')
     const block = engine.nodes[0]!
@@ -224,7 +225,7 @@ describe('StreamPatch 文本增量', () => {
   })
 
   it('缩进代码块行中追加在占位换行前插入 replaceText', () => {
-    const engine = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const engine = createMarkdownEngine()
     const replay = new PatchReplay()
     drive(engine, replay, '    code')
     const block = engine.nodes[0]!
@@ -245,9 +246,8 @@ describe('StreamPatch 文本增量', () => {
   })
 
   it('数学块与 HTML 块原样追加产出 appendText', () => {
-    const mathEngine = createMarkdownEngine<string>({
+    const mathEngine = createMarkdownEngine({
       extensions: [math()],
-      renderer: { text: (node) => node.value },
     })
     const mathReplay = new PatchReplay()
     drive(mathEngine, mathReplay, '$$\n')
@@ -258,9 +258,8 @@ describe('StreamPatch 文本增量', () => {
       { op: 'appendText', blockId: mathBlock.id, nodeId: mathBlock.id, text: '\nc = d' },
     ])
 
-    const htmlEngine = createMarkdownEngine<string>({
+    const htmlEngine = createMarkdownEngine({
       extensions: [html()],
-      renderer: { text: (node) => node.value },
     })
     const htmlReplay = new PatchReplay()
     drive(htmlEngine, htmlReplay, '<div>abc')
@@ -274,9 +273,8 @@ describe('StreamPatch 文本增量', () => {
 
 describe('StreamPatch 结构增量', () => {
   it('表格单元格结构化重解析产出 updateBlock 与 dirtyChildIds', () => {
-    const engine = createMarkdownEngine<string>({
+    const engine = createMarkdownEngine({
       extensions: [gfm()],
-      renderer: { text: (node) => node.value },
     })
     const replay = new PatchReplay()
     drive(engine, replay, '| a | b |\n| --- | --- |\n| x')
@@ -294,9 +292,8 @@ describe('StreamPatch 结构增量', () => {
   })
 
   it('parseTail 对账变化顶层块收集直接子项 id', () => {
-    const engine = createMarkdownEngine<string>({
+    const engine = createMarkdownEngine({
       extensions: [gfm()],
-      renderer: { text: (node) => node.value },
     })
     const replay = new PatchReplay()
     drive(engine, replay, '| a | b |\n| --- | --- |\n| 1 | 2 |\n')
@@ -313,14 +310,14 @@ describe('StreamPatch 结构增量', () => {
   })
 
   it('顶层增删与类型突变产出 insertBlock / removeBlock / replaceBlock', () => {
-    const engine = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const engine = createMarkdownEngine()
     const replay = new PatchReplay()
     drive(engine, replay, 'a')
     drive(engine, replay, '\n\n')
     const inserted = drive(engine, replay, 'b')
     expect(inserted).toEqual([expect.objectContaining({ op: 'insertBlock', index: 1 })])
 
-    const thematic = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const thematic = createMarkdownEngine()
     const thematicReplay = new PatchReplay()
     drive(thematic, thematicReplay, '***')
     const oldId = thematic.nodes[0]!.id
@@ -335,7 +332,7 @@ describe('StreamPatch 结构增量', () => {
     expect(thematic.nodes[0]?.type).toBe('paragraph')
     finish(thematic, thematicReplay)
 
-    const link = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const link = createMarkdownEngine()
     const linkReplay = new PatchReplay()
     drive(link, linkReplay, '[a]:')
     const blockId = link.nodes[0]!.id
@@ -345,7 +342,7 @@ describe('StreamPatch 结构增量', () => {
   })
 
   it('闭合仅产出 closeBlock，内容变化时先 updateBlock 再 closeBlock', () => {
-    const engine = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const engine = createMarkdownEngine()
     const replay = new PatchReplay()
     drive(engine, replay, 'hello')
     const blockId = engine.nodes[0]!.id
@@ -353,9 +350,8 @@ describe('StreamPatch 结构增量', () => {
     const closed = finish(engine, replay)
     expect(closed).toEqual([{ op: 'closeBlock', blockId }])
 
-    const closingContent = createMarkdownEngine<string>({
+    const closingContent = createMarkdownEngine({
       extensions: [container()],
-      renderer: { text: (node) => node.value },
     })
     const contentReplay = new PatchReplay()
     drive(closingContent, contentReplay, '::: note\nbody\n:::')
@@ -365,11 +361,9 @@ describe('StreamPatch 结构增量', () => {
   })
 
   it('trackPatches=false 时不收集指令且节点与渲染一致', () => {
-    const track = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
-    const untracked = createMarkdownEngine<string>({
-      trackPatches: false,
-      renderer: { text: (node) => node.value },
-    })
+    const renderer = createMarkdownRenderer<string>({ renderer: { text: (node) => node.value } })
+    const track = createMarkdownEngine()
+    const untracked = createMarkdownEngine({ trackPatches: false })
     const chunks = [
       '# 标题\n\n',
       '- item **a**\n',
@@ -378,14 +372,10 @@ describe('StreamPatch 结构增量', () => {
       'tail',
     ]
     const extensions = [gfm(), math(), html()]
-    const trackedFull = createMarkdownEngine<string>({
-      extensions,
-      renderer: { text: (node) => node.value },
-    })
-    const untrackedFull = createMarkdownEngine<string>({
+    const trackedFull = createMarkdownEngine({ extensions })
+    const untrackedFull = createMarkdownEngine({
       extensions,
       trackPatches: false,
-      renderer: { text: (node) => node.value },
     })
     for (const chunk of chunks) {
       track.write(chunk)
@@ -403,12 +393,12 @@ describe('StreamPatch 结构增量', () => {
     trackedFull.end()
     untrackedFull.end()
     expect(untrackedFull.patches).toEqual([])
-    expect(untrackedFull.render()).toEqual(trackedFull.render())
-    expect(untracked.render()).toEqual(track.render())
+    expect(renderer.render(untrackedFull.nodes)).toEqual(renderer.render(trackedFull.nodes))
+    expect(renderer.render(untracked.nodes)).toEqual(renderer.render(track.nodes))
   })
 
   it('空字符串 write 与 reset 都会清空 patches', () => {
-    const engine = createMarkdownEngine<string>({ renderer: { text: (node) => node.value } })
+    const engine = createMarkdownEngine()
     engine.write('hello')
     expect(engine.patches.length).toBeGreaterThan(0)
 
@@ -434,10 +424,7 @@ describe('StreamPatch 结构增量', () => {
     ]
     for (const source of sources) {
       for (const size of [1, 3, 7]) {
-        const engine = createMarkdownEngine<string>({
-          extensions,
-          renderer: { text: (node) => node.value },
-        })
+        const engine = createMarkdownEngine({ extensions })
         const replay = new PatchReplay()
         for (let index = 0; index < source.length; index += size) {
           drive(engine, replay, source.slice(index, index + size))

@@ -21,23 +21,11 @@ interface CacheEntry<T> {
 export function createMarkdownRenderer<T>(options: RenderOptions<T> = {}): MarkdownRenderer<T> {
   const cacheEnabled = options.cache ?? true
   let cache = new WeakMap<MarkdownNode, CacheEntry<T>>()
-  let rootInput: readonly MarkdownNode[] | null = null
-  let rootOutput: T[] = []
 
   const context: RenderContext<T> = { render: renderNodes, renderText }
 
   function invalidate(): void {
     cache = new WeakMap()
-    rootInput = null
-    rootOutput = []
-  }
-
-  function render(nodes: readonly MarkdownNode[]): T[] {
-    if (!cacheEnabled) return renderNodes(nodes)
-    if (rootInput === nodes) return rootOutput
-    rootOutput = renderNodes(nodes)
-    rootInput = nodes
-    return rootOutput
   }
 
   function renderNodes(list: readonly MarkdownNode[]): T[] {
@@ -137,7 +125,7 @@ export function createMarkdownRenderer<T>(options: RenderOptions<T> = {}): Markd
     )
   }
 
-  return { render, renderNode, renderToString: renderText, invalidate }
+  return { render: renderNodes, renderNode, renderToString: renderText, invalidate }
 }
 
 /** 叶子节点可交给 text 渲染函数的原始文本。 */

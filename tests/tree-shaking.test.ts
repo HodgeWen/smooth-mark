@@ -26,7 +26,8 @@ describe('根入口导出', () => {
   })
 
   it('导入根入口不会自动启用可选语法', () => {
-    const engine = root.createMarkdownEngine<string>({
+    const engine = root.createMarkdownEngine()
+    const renderer = root.createMarkdownRenderer<string>({
       renderer: { text: (node) => node.value },
     })
     engine.write(
@@ -34,7 +35,7 @@ describe('根入口导出', () => {
     )
     engine.end()
 
-    expect(engine.render()).toEqual([
+    expect(renderer.render(engine.nodes)).toEqual([
       '| a | b |\n| - | - |\n| 1 | 2 |',
       '$$x$$',
       '::: note\nbody\n:::',

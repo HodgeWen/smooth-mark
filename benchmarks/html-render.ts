@@ -113,18 +113,20 @@ export function renderBlocksToHtml(nodes: readonly BlockNode[]): string {
         break
       case 'list': {
         const tag = node.ordered ? 'ol' : 'ul'
+        let items = ''
+        for (let j = 0; j < node.children.length; j++) {
+          const item = node.children[j]!
+          items +=
+            item.checked === null
+              ? `<li>${renderBlocksToHtml(item.children)}</li>`
+              : `<li><input type="checkbox" disabled${item.checked ? ' checked' : ''}/>${renderBlocksToHtml(item.children)}</li>`
+        }
         out +=
           node.ordered && node.start !== 1
-            ? `<ol start="${node.start}">${renderBlocksToHtml(node.children)}</ol>`
-            : `<${tag}>${renderBlocksToHtml(node.children)}</${tag}>`
+            ? `<ol start="${node.start}">${items}</ol>`
+            : `<${tag}>${items}</${tag}>`
         break
       }
-      case 'listItem':
-        out +=
-          node.checked === null
-            ? `<li>${renderBlocksToHtml(node.children)}</li>`
-            : `<li><input type="checkbox" disabled${node.checked ? ' checked' : ''}/>${renderBlocksToHtml(node.children)}</li>`
-        break
       case 'blockquote':
         out += `<blockquote>${renderBlocksToHtml(node.children)}</blockquote>`
         break

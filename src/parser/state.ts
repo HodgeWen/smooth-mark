@@ -1,6 +1,6 @@
-import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
+import type { BlockNode, DecodeEntity, InlineUnclosedPolicy, ParserExtension } from '../model'
 import type { BlockResume } from './block-bounds'
-import type { InlineExtension, ParserExtension } from './extension'
+import type { InlineExtension, InternalParserExtension } from './extension'
 import type { LinkDefinition } from './link-definition'
 import type { InlineReuseHint } from './reuse'
 
@@ -36,7 +36,7 @@ export interface ParseContext {
   trackStreamState: boolean
   decodeEntity: DecodeEntity | null
   /** 已启用的可选语法扩展。 */
-  extensions: readonly ParserExtension[]
+  extensions: readonly InternalParserExtension[]
   /** 已启用扩展中的行内匹配器，避免每次行内扫描重复筛选。 */
   inlineExtensions: readonly InlineExtension[]
   /** 核心语法与各扩展声明的触发/候选/匹配字符按位合并的行内扫描查找表。 */
@@ -185,6 +185,7 @@ export function createContext(
   trackStreamState = false,
   inlineReuse: readonly InlineReuseHint[] | null = null,
 ): ParseContext {
+  const internalExtensions = extensions as unknown as readonly InternalParserExtension[]
   const inlineExtensions: InlineExtension[] = []
   const inlineCandidates: InlineExtension[] = []
   const inlineAheadExtensions: InlineExtension[] = []
@@ -193,7 +194,7 @@ export function createContext(
   let matchableUnrestricted = false
   let inlineUnrestricted = false
   let reuseUnrestricted = false
-  for (const extension of extensions) {
+  for (const extension of internalExtensions) {
     if (extension.inline === undefined) continue
     const inline = extension.inline
     inlineExtensions.push(inline)
@@ -253,7 +254,7 @@ export function createContext(
     definitionOwner: 0,
     trackStreamState,
     decodeEntity,
-    extensions,
+    extensions: internalExtensions,
     inlineExtensions,
     inlineCodes: inlineCodes,
     inlineCandidates,

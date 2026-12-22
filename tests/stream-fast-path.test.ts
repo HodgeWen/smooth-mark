@@ -1,38 +1,39 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { parseBlocks } from '../src/parser'
-import type { ParserExtension } from '../src/parser'
 import {
   container,
   createMarkdownEngine,
+  createMarkdownRenderer,
   gfm,
   html,
   math,
   parseMarkdown,
   type HeadingNode,
   type MarkdownNode,
+  type ParserExtension,
 } from '../src/index'
-import { readStreamStats } from '../src/stream'
+import { createStream, createStreamStats } from '../src/stream'
+
+const textRenderer = createMarkdownRenderer<string>({ renderer: { text: (node) => node.value } })
 
 describe('纯文本追加快路径', () => {
   it('空格分片按最终源码补回，不重复也不提前写入节点', () => {
-    const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine()
     engine.write('hello')
-    expect(engine.render()).toEqual(['hello'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello'])
 
     engine.write(' ')
-    expect(engine.render()).toEqual(['hello'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello'])
 
     engine.write('world')
-    expect(engine.render()).toEqual(['hello world'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello world'])
 
     engine.write(' ')
     engine.write('again')
-    expect(engine.render()).toEqual(['hello world again'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello world again'])
 
     engine.end()
-    expect(engine.render()).toEqual(['hello world again'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello world again'])
   })
 
   it('标题的纯文本追加保持同一节点与内容', () => {
@@ -67,28 +68,22 @@ describe('纯文本追加快路径', () => {
   })
 
   it('表格最后一个单元格的纯文本追加保持结构', () => {
-    const engine = createMarkdownEngine<string>({
-      extensions: [gfm()],
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine({ extensions: [gfm()] })
     engine.write('| a | b |\n| --- | --- |\n| c')
     engine.write('d')
 
-    expect(engine.render()).toEqual(['abcd'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['abcd'])
 
     engine.end()
-    expect(engine.render()).toEqual(['abcd'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['abcd'])
   })
 
   it('表格行尾竖线后的追加退回完整解析并产生新单元格', () => {
-    const engine = createMarkdownEngine<string>({
-      extensions: [gfm()],
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine({ extensions: [gfm()] })
     engine.write('| a | b |\n| --- | --- |\n| c |')
     engine.write('d')
 
-    expect(engine.render()).toEqual(['abcd'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['abcd'])
   })
 
   it('嵌套表格退回完整解析且结果一致', () => {
@@ -104,55 +99,45 @@ describe('纯文本追加快路径', () => {
   })
 
   it('段落内换行符仍走完整解析', () => {
-    const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine()
     engine.write('one')
     engine.write('\ntwo')
 
-    expect(engine.render()).toEqual(['one\ntwo'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['one\ntwo'])
     expect(engine.nodes[0]).toMatchObject({ type: 'paragraph' })
   })
 
   it('软换行后的纯文本追加保留换行', () => {
-    const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine()
     engine.write('hello\n')
     engine.write('world')
 
-    expect(engine.render()).toEqual(['hello\nworld'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello\nworld'])
   })
 
   it('软换行续行剥掉行首空白', () => {
-    const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine()
     engine.write('hello\n')
     engine.write('   world')
 
-    expect(engine.render()).toEqual(['hello\nworld'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello\nworld'])
   })
 
   it('软换行后只有空白的续行按空行闭合段落', () => {
-    const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine()
     engine.write('hello\n')
     engine.write('   ')
 
-    expect(engine.render()).toEqual(['hello'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello'])
     expect(engine.nodes[0]).toMatchObject({ type: 'paragraph' })
   })
 
   it('硬换行后的纯文本追加退回完整解析', () => {
-    const engine = createMarkdownEngine<string>({
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine()
     engine.write('hello  \n')
     engine.write('world')
 
-    expect(engine.render()).toEqual(['hello\nworld'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['hello\nworld'])
   })
 })
 
@@ -381,14 +366,11 @@ describe('空叶子的行首空白（回归）', () => {
   })
 
   it('空表格单元格的内容丢弃行首空白', () => {
-    const engine = createMarkdownEngine<string>({
-      extensions: [gfm()],
-      renderer: { text: (node) => node.value },
-    })
+    const engine = createMarkdownEngine({ extensions: [gfm()] })
     engine.write('| a | b |\n| - | - |\n| ')
     engine.write(' 1')
 
-    expect(engine.render()).toEqual(['ab1'])
+    expect(textRenderer.render(engine.nodes)).toEqual(['ab1'])
   })
 })
 
@@ -404,10 +386,8 @@ describe('围栏代码块的逐行续接复杂度', () => {
       '```',
       '',
     ].join('\n')
-    const engine = createMarkdownEngine()
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
+    const stats = createStreamStats()
+    const engine = createStream({ stats })
 
     engine.write('```ts\n')
     const baseline = stats.reparseCount
@@ -440,10 +420,8 @@ describe('围栏代码块的逐行续接复杂度', () => {
 describe('行内快路径（回归）', () => {
   it('含语法字符的行中分片续接行内解析，不触发整块重解析', () => {
     const source = 'Hello **bold** and `code` plus [link](https://example.com) tail'
-    const engine = createMarkdownEngine()
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
+    const stats = createStreamStats()
+    const engine = createStream({ stats })
 
     engine.write('Hello **bo')
     const baseline = stats.reparseCount
@@ -457,10 +435,8 @@ describe('行内快路径（回归）', () => {
   })
 
   it('列表项内的行中分片同样走行内续接', () => {
-    const engine = createMarkdownEngine({ extensions: [gfm()] })
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
+    const stats = createStreamStats()
+    const engine = createStream({ extensions: [gfm()], stats })
 
     engine.write('- item 0 with **')
     const baseline = stats.reparseCount
@@ -541,10 +517,8 @@ describe('惰性分片危险位置切分（回归）', () => {
     }
     const source = words.join(' ')
     expect(source.length).toBeGreaterThanOrEqual(20 * 1024)
-    const engine = createMarkdownEngine({ extensions: [gfm()] })
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
+    const stats = createStreamStats()
+    const engine = createStream({ extensions: [gfm()], stats })
 
     let index = 16
     engine.write(source.slice(0, index))
@@ -620,8 +594,8 @@ describe('中间态一致性（回归）', () => {
 
   /** 按切分点写入，返回每片是否触发了完整解析（`reparseCount` 是否变化）。 */
   function parsedPerChunk(source: string, cuts: number[], extensions?: readonly ParserExtension[]) {
-    const engine = createMarkdownEngine({ extensions })
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     let from = 0
     const parsed: boolean[] = []
     for (const at of [...cuts, source.length]) {
@@ -793,8 +767,8 @@ describe('中文惰性快路径与 AI 语料热路径优化', () => {
     ]
     const source = pieces.join('')
     for (const inlineUnclosed of ['literal', 'optimistic'] as const) {
-      const engine = createMarkdownEngine({ extensions: allExtensions, inlineUnclosed })
-      const stats = readStreamStats(engine)!
+      const stats = createStreamStats()
+      const engine = createStream({ extensions: allExtensions, inlineUnclosed, stats })
       engine.write(pieces[0]!)
       const baseline = stats.reparseCount
       let written = pieces[0]!.length
@@ -835,8 +809,8 @@ describe('中文惰性快路径与 AI 语料热路径优化', () => {
       { head: '100% ', tail: ['流量切换完成后', '观察 P99 指标。'] },
     ]
     for (const { head, tail } of cases) {
-      const engine = createMarkdownEngine({ extensions: allExtensions })
-      const stats = readStreamStats(engine)!
+      const stats = createStreamStats()
+      const engine = createStream({ extensions: allExtensions, stats })
       engine.write(head)
       const baseline = stats.reparseCount
       let prefix = head
@@ -854,11 +828,12 @@ describe('中文惰性快路径与 AI 语料热路径优化', () => {
   })
 
   it('optimistic 模式下标题与表格单元格纯中文续接零重解析且保留防闪烁', () => {
-    const headingEngine = createMarkdownEngine({
+    const headingStats = createStreamStats()
+    const headingEngine = createStream({
       extensions: allExtensions,
       inlineUnclosed: 'optimistic',
+      stats: headingStats,
     })
-    const headingStats = readStreamStats(headingEngine)!
     headingEngine.write('## 高并发')
     const headingBaseline = headingStats.reparseCount
     headingEngine.write('流式对话网关，')
@@ -873,11 +848,12 @@ describe('中文惰性快路径与 AI 语料热路径优化', () => {
 
     // 表格单元格纯中文续接零重解析
     const tableHead = '| 指标项 | 调优前 | 调优后 |\n| :--- | :---: | ---: |\n| 首字延'
-    const tableEngine = createMarkdownEngine({
+    const tableStats = createStreamStats()
+    const tableEngine = createStream({
       extensions: allExtensions,
       inlineUnclosed: 'optimistic',
+      stats: tableStats,
     })
-    const tableStats = readStreamStats(tableEngine)!
     tableEngine.write(tableHead)
     const tableBaseline = tableStats.reparseCount
     tableEngine.write('迟，')
@@ -900,8 +876,8 @@ describe('中文惰性快路径与 AI 语料热路径优化', () => {
 
   it('围栏代码块缩进空格续行零重解析且缩进闭合围栏正确闭合', () => {
     const source = '```ts\nconst a = 1\n  const b = 2\n  ```\n'
-    const engine = createMarkdownEngine()
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ stats })
     engine.write('```ts\n')
     const baseline = stats.reparseCount
     for (const piece of ['const a = 1\n', '  ', 'const b = 2\n']) {
@@ -922,8 +898,8 @@ describe('中文惰性快路径与 AI 语料热路径优化', () => {
     const mathClose = '\n$$\n'
     const source = table + mathOpen + parts.join('') + mathClose
 
-    const engine = createMarkdownEngine({ extensions: allExtensions })
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ extensions: allExtensions, stats })
     engine.write(table + mathOpen)
     const tableNode = engine.nodes[0]!
     expect(tableNode.closed).toBe(true)

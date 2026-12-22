@@ -339,16 +339,15 @@ async function runFreezeCase(spec: Extract<BenchCase, { kind: 'freeze' }>): Prom
   const scenario = freezeScenarios[spec.scenarioIndex]
   if (scenario === undefined) throw new Error(`未知冻结场景索引：${spec.scenarioIndex}`)
 
-  const { container, createMarkdownEngine, gfm, html, math } = await import('../src/index')
-  const { readStreamStats } = await import('../src/stream')
+  const { container, gfm, html, math } = await import('../src/index')
+  const { createStream, createStreamStats } = await import('../src/stream')
   const extensions = [gfm(), math(), html(), container()]
 
   const measure = (units: number) => {
-    const engine = createMarkdownEngine({ extensions })
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     engine.write(scenario.build(units))
     for (let i = 0; i < 8; i++) engine.write('step\n\n')
-    const stats = readStreamStats(engine)
-    if (stats === undefined) throw new Error('流式统计未绑定到引擎')
     const before = stats.reparsedNodeCount
     const samples: number[] = []
     for (let i = 0; i < 200; i++) {
@@ -373,14 +372,15 @@ async function runFreezeCase(spec: Extract<BenchCase, { kind: 'freeze' }>): Prom
 }
 
 async function runRenderCacheCase(): Promise<RenderCacheOutput> {
-  const { container, createMarkdownEngine, gfm, html, math } = await import('../src/index')
+  const { container, createMarkdownEngine, createMarkdownRenderer, gfm, html, math } =
+    await import('../src/index')
   const extensions = [gfm(), math(), html(), container()]
 
   const measure = (bytes: number) => {
     const doc = createBenchmarkDocument(bytes)
     let calls = 0
-    const engine = createMarkdownEngine({
-      extensions,
+    const engine = createMarkdownEngine({ extensions })
+    const renderer = createMarkdownRenderer<string>({
       renderer: {
         text: (node) => {
           calls++
@@ -390,7 +390,7 @@ async function runRenderCacheCase(): Promise<RenderCacheOutput> {
     })
     engine.write(doc.text)
     engine.end()
-    engine.render()
+    renderer.render(engine.nodes)
 
     const before = calls
     const samples: number[] = []
@@ -403,7 +403,7 @@ async function runRenderCacheCase(): Promise<RenderCacheOutput> {
           patch.op === 'replaceBlock' ||
           patch.op === 'insertBlock'
         ) {
-          engine.renderNode(patch.node)
+          renderer.renderNode(patch.node)
         }
       }
       samples.push(now() - start)

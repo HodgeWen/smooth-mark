@@ -9,7 +9,7 @@ import {
 } from '../src/index'
 import { container } from '../src/container'
 import { parseBlocks } from '../src/parser'
-import { readStreamStats } from '../src/stream'
+import { createStream, createStreamStats } from '../src/stream'
 
 const extensions = [container()]
 
@@ -224,11 +224,9 @@ describe('自定义容器流式与冻结', () => {
   })
 
   it('长容器追加只重算活跃尾部', () => {
-    const engine = createMarkdownEngine({ extensions })
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     engine.write('::: note\n```ts\ncode\n```\n')
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
 
     const early = measureAppend(engine, stats, 'tail\n')
     for (let index = 0; index < 20; index++) engine.write(`line ${index}\n`)

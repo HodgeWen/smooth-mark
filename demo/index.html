@@ -98,11 +98,12 @@
       - [ ] 你的下一个想法
 
       ```ts
-      const engine = createMarkdownEngine<string>({ renderer })
+      const engine = createMarkdownEngine()
+      const renderer = createMarkdownRenderer<string>({ renderer: htmlRenderer })
       engine.write('## 你好')
       engine.end()
 
-      console.log(engine.render().join(''))
+      console.log(renderer.renderToString(engine.nodes))
       ```
 
       行内数学 $E = mc^2$，块级公式：

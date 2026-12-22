@@ -5,7 +5,7 @@ export default defineConfig({
     entry: ['src/index.ts'],
     format: ['esm'],
     dts: true,
-    minify: true,
+    minify: false,
     fixedExtension: false,
     sourcemap: false,
   },

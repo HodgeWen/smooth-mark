@@ -4,7 +4,6 @@ import {
   parseMarkdown,
   type BlockNode,
   type MarkdownNode,
-  type MarkdownNodeType,
   type ParagraphNode,
 } from '../src/index'
 import { gfm } from '../src/gfm'
@@ -17,7 +16,7 @@ interface InlineCase {
   text: string
   /** 达到该前缀后，构造节点应当已经出现并保持同一结构。 */
   trigger: string
-  type: MarkdownNodeType
+  type: MarkdownNode['type']
   /** 构造节点不含标记的可见文本。 */
   content: string
 }

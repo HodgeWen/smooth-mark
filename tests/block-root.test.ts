@@ -309,7 +309,7 @@ describe('流式末尾活跃块', () => {
   })
 
   it('后续分片可改写未换行的标题与分隔线', () => {
-    const engine = createMarkdownEngine<string>({ renderer: stringRenderer })
+    const engine = createMarkdownEngine()
     engine.write('# Ti')
     expect(engine.nodes[0]).toMatchObject({ type: 'heading', closed: false })
     engine.write('tle')
@@ -340,7 +340,7 @@ describe('引擎接入根块扫描', () => {
   })
 
   it('write 期间未闭合围栏保持 streaming，end 后闭合', () => {
-    const engine = createMarkdownEngine<string>({ renderer: stringRenderer })
+    const engine = createMarkdownEngine()
     engine.write('```\ncode')
 
     expect(engine.nodes[0]).toMatchObject({
@@ -354,7 +354,7 @@ describe('引擎接入根块扫描', () => {
   })
 
   it('空行闭合段落，后续 write 产生新段落', () => {
-    const engine = createMarkdownEngine<string>({ renderer: stringRenderer })
+    const engine = createMarkdownEngine()
     engine.write('one')
     expect(engine.nodes[0]?.closed).toBe(false)
 

@@ -195,7 +195,6 @@ export type BlockNode =
   | BlockquoteNode
   | ContainerNode
   | ListNode
-  | ListItemNode
   | TableNode
 export type InlineNode =
   | TextNode
@@ -209,5 +208,5 @@ export type InlineNode =
   | AutolinkNode
   | HtmlInlineNode
   | MathInlineNode
-export type MarkdownNode = BlockNode | TableRowNode | TableCellNode | InlineNode
+export type MarkdownNode = BlockNode | ListItemNode | TableRowNode | TableCellNode | InlineNode
 export type MarkdownNodeType = MarkdownNode['type']

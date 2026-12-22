@@ -8,7 +8,7 @@ import {
   type MarkdownNode,
   type ParagraphNode,
 } from '../src/index'
-import { readStreamStats } from '../src/stream'
+import { createStream, createStreamStats } from '../src/stream'
 
 describe('闭合节点冻结', () => {
   it('顶层块闭合后继续 write 保持引用、id 与 version', () => {
@@ -205,11 +205,9 @@ describe('流式块实时输出与闭合翻转', () => {
 
 describe('活跃右脊柱重解析计数', () => {
   it('长列表追加不随已闭合项增长', () => {
-    const engine = createMarkdownEngine()
+    const stats = createStreamStats()
+    const engine = createStream({ stats })
     for (let index = 1; index <= 30; index++) engine.write(`- item ${index}\n`)
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
 
     const early = measureAppend(engine, stats, '- item 31\n')
 
@@ -221,11 +219,9 @@ describe('活跃右脊柱重解析计数', () => {
   })
 
   it('长引用追加只重算活跃段落', () => {
-    const engine = createMarkdownEngine()
+    const stats = createStreamStats()
+    const engine = createStream({ stats })
     engine.write('> ```ts\n> code\n> ```\n')
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
 
     const early = measureAppend(engine, stats, '> tail\n')
     for (let index = 0; index < 20; index++) engine.write(' more\n')
@@ -254,11 +250,9 @@ describe('reset', () => {
   })
 
   it('reset 后统计归零', () => {
-    const engine = createMarkdownEngine()
+    const stats = createStreamStats()
+    const engine = createStream({ stats })
     engine.write('- a\n- b\n')
-    const stats = readStreamStats(engine)
-    expect(stats).toBeDefined()
-    if (stats === undefined) return
     expect(stats.reparsedNodeCount).toBeGreaterThan(0)
 
     engine.reset()

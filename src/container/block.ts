@@ -1,6 +1,6 @@
-import type { ContainerNode } from '../model'
+import type { ContainerNode, ParserExtension } from '../model'
 import { mapChildStarts, setBlockBounds, takeBlockResume } from '../parser/block-bounds'
-import type { BlockExtension, ParserExtension } from '../parser/extension'
+import type { BlockExtension, InternalParserExtension } from '../parser/extension'
 import {
   findLineBreak,
   isSpaceOrTab,
@@ -80,7 +80,8 @@ export function container(rule: ContainerRule = {}): ParserExtension {
       return parseContainer(state, start, lineEnd, nextStart, resolved)
     },
   }
-  return { block }
+  const extension: InternalParserExtension = { block }
+  return extension as unknown as ParserExtension
 }
 
 function parseContainer(

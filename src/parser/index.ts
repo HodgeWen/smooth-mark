@@ -8,7 +8,7 @@ export type {
   BlockExtension,
   InlineExtension,
   InlineExtensionMatch,
-  ParserExtension,
+  InternalParserExtension,
   TaskListExtension,
   TaskListMatch,
 } from './extension'

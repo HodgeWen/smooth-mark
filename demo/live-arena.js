@@ -13,6 +13,7 @@ import { formatDuration } from '../benchmarks/timing.ts'
 import {
   container,
   createMarkdownEngine,
+  createMarkdownRenderer,
   createStreamCoalescer,
   gfm,
   html,
@@ -285,10 +286,16 @@ function createLaneSession(id, mountEl, scrollEl, options) {
   const engine = createMarkdownEngine({
     extensions,
     inlineUnclosed: 'optimistic',
-    renderer: htmlRenderer,
     trackPatches: true,
   })
-  const chatRenderer = createChatStreamRenderer({ engine, mountEl, scrollEl, highlighter })
+  const renderer = createMarkdownRenderer({ renderer: htmlRenderer })
+  const chatRenderer = createChatStreamRenderer({
+    engine,
+    renderer,
+    mountEl,
+    scrollEl,
+    highlighter,
+  })
   chatRenderer.reset()
   let alive = true
   const coalescer = createStreamCoalescer({

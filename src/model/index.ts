@@ -38,6 +38,7 @@ export type {
   MarkdownEngine,
   MarkdownRenderer,
   ParseOptions,
+  ParserExtension,
   RenderOptions,
 } from './engine'
 export type { StreamPatch } from './patch'

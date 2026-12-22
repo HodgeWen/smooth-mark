@@ -72,7 +72,7 @@ export function resetPatchTracker(tracker: PatchTracker): void {
 
 export interface ReconcileState {
   nextId: number
-  stats: StreamStats
+  stats?: StreamStats
   /** 最近一次 `adoptNode` / `adoptNodes` 是否产生新建或字段/层级/闭合变化。 */
   lastChanged: boolean
   /** 本次对账中是否实际修改、新建或增删过节点（供修订号判断）。 */
@@ -305,7 +305,7 @@ export function adoptNode<N extends MarkdownNode>(
   }
   if (changed) {
     oldNode.version++
-    state.stats.reparsedNodeCount++
+    if (state.stats !== undefined) state.stats.reparsedNodeCount++
     state.mutated = true
   }
   if (slot !== -1 && content) {
@@ -321,8 +321,10 @@ export function adoptNode<N extends MarkdownNode>(
 function materialize<N extends MarkdownNode>(node: N, state: ReconcileState): N {
   node.id = state.nextId++
   node.version = 0
-  state.stats.createdNodeCount++
-  state.stats.reparsedNodeCount++
+  if (state.stats !== undefined) {
+    state.stats.createdNodeCount++
+    state.stats.reparsedNodeCount++
+  }
   const children = getChildren(node)
   if (children !== null) setChildren(node, adoptNodes([], children, state, 0))
   state.contentChanged = true

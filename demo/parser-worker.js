@@ -6,6 +6,7 @@
 import {
   container,
   createMarkdownEngine,
+  createMarkdownRenderer,
   createStreamCoalescer,
   gfm,
   html,
@@ -19,9 +20,9 @@ const extensions = [gfm(), math(), html(), container()]
 const engine = createMarkdownEngine({
   extensions,
   inlineUnclosed: 'optimistic',
-  renderer: htmlRenderer,
   trackPatches: true,
 })
+const renderer = createMarkdownRenderer({ renderer: htmlRenderer })
 
 let ended = false
 let cumulativeParseMs = 0
@@ -90,7 +91,7 @@ function serializeTextPatch(patch) {
   const node = findTopNode(patch.blockId)
   if (!isDirectTextTarget(node, patch.nodeId)) {
     if (node !== undefined) {
-      const html = engine.renderNode(node)
+      const html = renderer.renderNode(node)
       Object.assign(base, blockPayload(node, html))
     }
   }
@@ -110,7 +111,7 @@ function serializePatches() {
         break
       case 'insertBlock':
         serialized.push(
-          blockPayload(patch.node, engine.renderNode(patch.node), {
+          blockPayload(patch.node, renderer.renderNode(patch.node), {
             op: 'insertBlock',
             index: patch.index,
           }),
@@ -118,7 +119,7 @@ function serializePatches() {
         break
       case 'replaceBlock':
         serialized.push(
-          blockPayload(patch.node, engine.renderNode(patch.node), {
+          blockPayload(patch.node, renderer.renderNode(patch.node), {
             op: 'replaceBlock',
             index: patch.index,
             oldBlockId: patch.oldBlockId,
@@ -130,7 +131,7 @@ function serializePatches() {
         if (patch.dirtyChildIds !== undefined) {
           extra.dirtyChildIds = Array.from(patch.dirtyChildIds)
         }
-        serialized.push(blockPayload(patch.node, engine.renderNode(patch.node), extra))
+        serialized.push(blockPayload(patch.node, renderer.renderNode(patch.node), extra))
         break
       }
       case 'removeBlock':
@@ -187,7 +188,7 @@ function handleEnd() {
   const parseMs = performance.now() - parseStart
   cumulativeParseMs += parseMs
   postFrame(parseMs)
-  const html = engine.render().join('')
+  const html = renderer.renderToString(engine.nodes)
   self.postMessage({
     type: 'end',
     html,
@@ -206,6 +207,7 @@ const coalescer = createStreamCoalescer({
 function resetState() {
   coalescer.reset()
   engine.reset()
+  renderer.invalidate()
   ended = false
   cumulativeParseMs = 0
 }

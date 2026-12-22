@@ -1,4 +1,5 @@
-import type { InlineExtension, ParserExtension } from '../parser/extension'
+import type { ParserExtension } from '../model'
+import type { InlineExtension, InternalParserExtension } from '../parser/extension'
 import { autolink, checkAutolinkCandidate, checkEmailCandidateAhead } from './autolink'
 import { strikethrough } from './strikethrough'
 import { tableBlock } from './table'
@@ -30,5 +31,6 @@ const gfmInline: InlineExtension = {
  * `createMarkdownEngine({ extensions: [gfm()] })`。
  */
 export function gfm(): ParserExtension {
-  return { block: tableBlock, inline: gfmInline, taskList }
+  const extension: InternalParserExtension = { block: tableBlock, inline: gfmInline, taskList }
+  return extension as unknown as ParserExtension
 }

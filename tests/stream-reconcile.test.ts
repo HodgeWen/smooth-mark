@@ -14,7 +14,7 @@ import {
 } from '../src/index'
 import { createContext, parseBlocks, parseInline, type InlineReuseHint } from '../src/parser'
 import { adoptNode, type ReconcileState } from '../src/stream/reconcile'
-import { readStreamStats } from '../src/stream'
+import { createStream, createStreamStats } from '../src/stream'
 
 const extensions = [gfm()]
 const allExtensions = [gfm(), math(), html(), container()]
@@ -239,8 +239,8 @@ describe('标题行内快路径', () => {
       'de` ',
       '尾',
     ]
-    const engine = createMarkdownEngine({ extensions })
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     engine.write(pieces[0]!)
     const baseline = stats.reparseCount
     let prefix = pieces[0]!
@@ -259,8 +259,8 @@ describe('标题行内快路径', () => {
 
   it('含 # 的分片退回完整解析仍保持正确', () => {
     const pieces = ['## 标题 **粗', '** # 尾']
-    const engine = createMarkdownEngine({ extensions })
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     engine.write(pieces[0]!)
     const baseline = stats.reparseCount
     engine.write(pieces[1]!)
@@ -300,8 +300,8 @@ describe('表格单元格行内快路径', () => {
       ' | e `co',
       'de` f',
     ]
-    const engine = createMarkdownEngine({ extensions })
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     engine.write(pieces[0]!)
     let source = pieces[0]!
     let baseline = stats.reparseCount
@@ -326,8 +326,8 @@ describe('表格单元格行内快路径', () => {
 
   it('含 | 或 \\ 的分片退回完整解析且结果一致', () => {
     const head = '| a | b |\n| --- | --- |\n| x'
-    const engine = createMarkdownEngine({ extensions })
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     engine.write(head)
     const baseline = stats.reparseCount
     engine.write('\\')
@@ -348,8 +348,8 @@ describe('表格单元格行内快路径', () => {
 
   it('嵌套容器中的表格不误走顶层快路径', () => {
     const head = '> | a | b |\n> | --- | --- |\n> | c'
-    const engine = createMarkdownEngine({ extensions })
-    const stats = readStreamStats(engine)!
+    const stats = createStreamStats()
+    const engine = createStream({ extensions, stats })
     engine.write(head)
     const baseline = stats.reparseCount
     engine.write(' **x**')
@@ -491,7 +491,7 @@ describe('reconcile 单态字段对账', () => {
     expect(oldTable.version).toBe(0)
     expect(state.lastChanged).toBe(false)
     expect(state.contentChanged).toBe(false)
-    expect(state.stats.reparsedNodeCount).toBe(0)
+    expect(state.stats!.reparsedNodeCount).toBe(0)
 
     const changedTable: TableNode = {
       id: 0,
@@ -507,7 +507,7 @@ describe('reconcile 单态字段对账', () => {
     expect(oldTable.version).toBe(1)
     expect(state.lastChanged).toBe(true)
     expect(state.contentChanged).toBe(true)
-    expect(state.stats.reparsedNodeCount).toBe(1)
+    expect(state.stats!.reparsedNodeCount).toBe(1)
   })
 
   it('container params 按 key/value 比较且值变化时正确更新', () => {
@@ -552,7 +552,7 @@ describe('reconcile 单态字段对账', () => {
     expect(oldContainer.params).toEqual({ topic: 'why', level: '2', extra: 'x' })
     expect(oldContainer.version).toBe(1)
     expect(state.contentChanged).toBe(true)
-    expect(state.stats.reparsedNodeCount).toBe(1)
+    expect(state.stats!.reparsedNodeCount).toBe(1)
   })
 
   it('old === fresh 直接返回且不产生变更信号', () => {
@@ -564,7 +564,7 @@ describe('reconcile 单态字段对账', () => {
     expect(node.version).toBe(3)
     expect(state.lastChanged).toBe(false)
     expect(state.contentChanged).toBe(false)
-    expect(state.stats.reparsedNodeCount).toBe(0)
+    expect(state.stats!.reparsedNodeCount).toBe(0)
   })
 
   it('old === fresh 快速跳过共享前缀节点且不重建数组', () => {

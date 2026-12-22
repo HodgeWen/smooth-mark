@@ -9,12 +9,18 @@ import type {
   MarkdownNode,
   MathBlockNode,
   ParagraphNode,
+  ParserExtension,
   StreamPatch,
   TableCellNode,
   TextNode,
 } from '../model'
 import { createContext, getBlockBounds, parseBlocks, parseInline } from '../parser'
-import type { BlockParseResult, InlineReuseHint, LinkDefinition, ParserExtension } from '../parser'
+import type {
+  BlockParseResult,
+  InlineReuseHint,
+  InternalParserExtension,
+  LinkDefinition,
+} from '../parser'
 import { consumeIndent, isSpaceOrTab, leadingIndent, lineContentEnd } from '../parser/line'
 import type { FenceOpening } from '../parser/marker'
 import { isFenceClosing, matchFenceOpening } from '../parser/marker'
@@ -35,6 +41,8 @@ export interface StreamOptions {
   inlineUnclosed?: InlineUnclosedPolicy
   /** 是否记录结构化增量指令；默认开启，关闭时不分配也不收集 patch 对象。 */
   trackPatches?: boolean
+  /** 可选内部统计收集器；仅用于内部白盒测试与基准，生产路径默认不开启。 */
+  stats?: StreamStats
 }
 
 /** 增量流式解析状态机：维护输入缓冲、顶层块边界与活跃尾块。 */
@@ -44,7 +52,6 @@ export interface MarkdownStream {
   readonly patches: readonly StreamPatch[]
   /** 修订号：节点内容或版本变化、顶层块增删替换、reset 时递增。 */
   readonly revision: number
-  readonly stats: StreamStats
   write(chunk: string): void
   end(): void
   reset(): void
@@ -100,7 +107,7 @@ interface TextTail {
 
 /** 构建惰性字符查找表；返回 ASCII 与非 ASCII 惰性直接追加快路径是否可用。 */
 function buildInertTable(
-  extensions: StreamOptions['extensions'],
+  extensions: readonly InternalParserExtension[] | undefined,
   table: boolean[],
 ): { asciiAllowed: boolean; nonAsciiAllowed: boolean } {
   for (let code = 48; code <= 57; code++) table[code] = true
@@ -177,21 +184,17 @@ interface ResumeHint {
 }
 
 export function createStream(options: StreamOptions = {}): MarkdownStream {
-  const stats: StreamStats = {
-    reparsedNodeCount: 0,
-    createdNodeCount: 0,
-    reparseCount: 0,
-    parsedNodeCount: 0,
-  }
+  const stats = options.stats
   const trackPatches = options.trackPatches ?? true
   const emptyPatches: readonly StreamPatch[] = []
+  const internalExtensions = options.extensions as readonly InternalParserExtension[] | undefined
   const hasInlineExtensions =
-    options.extensions?.some((extension) => extension.inline !== undefined) ?? false
+    internalExtensions?.some((extension) => extension.inline !== undefined) ?? false
   /** 未闭合行内语法按缓冲区末尾补全的策略；开启时行内/惰性追加快路径全部停用。 */
   const optimisticUnclosed = options.inlineUnclosed === 'optimistic'
   /** 惰性分片字符查找表：ASCII 惰性字符为 true，减去各行内扩展声明的触发字符。 */
   const inertTable: boolean[] = Array.from({ length: 128 }, () => false)
-  const inertFlags = buildInertTable(options.extensions, inertTable)
+  const inertFlags = buildInertTable(internalExtensions, inertTable)
   const inertAppendAllowed = inertFlags.asciiAllowed
   const nonAsciiInertAllowed = inertFlags.nonAsciiAllowed
   /**
@@ -471,7 +474,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     activeFence = null
     activeMathKind = 0
     textTail = null
-    stats.reparseCount++
+    if (stats !== undefined) stats.reparseCount++
     const base = frozenCount
     const tailStart = activeStart
     const hint = final ? null : prepareResume()
@@ -504,7 +507,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
       resumed = freshFirst !== undefined && freshFirst === childBlocks(hint.node)[0]
     }
     lastInlineReuse = result.inlineReuse
-    stats.parsedNodeCount += countProducedNodes(result, hint, resumed)
+    if (stats !== undefined) stats.parsedNodeCount += countProducedNodes(result, hint, resumed)
     const definitions = result.definitions
     const definitionOwners = absoluteDefinitionOwners(result, base, prefixDefinitionOwners)
 
@@ -1504,7 +1507,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
         value: visible,
       }
       children.push(text)
-      stats.createdNodeCount++
+      if (stats !== undefined) stats.createdNodeCount++
       bump(text)
       textTail = computeTextTail(text)
       createdText = text
@@ -1674,7 +1677,7 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
   /** 节点在本次 write 中被重算：递增版本并标记本次写入有变化。 */
   function bump(node: MarkdownNode): void {
     node.version++
-    stats.reparsedNodeCount++
+    if (stats !== undefined) stats.reparsedNodeCount++
     mutated = true
   }
 
@@ -1893,10 +1896,12 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     activeInline = null
     activeFence = null
     activeMathKind = 0
-    stats.reparsedNodeCount = 0
-    stats.createdNodeCount = 0
-    stats.reparseCount = 0
-    stats.parsedNodeCount = 0
+    if (stats !== undefined) {
+      stats.reparsedNodeCount = 0
+      stats.createdNodeCount = 0
+      stats.reparseCount = 0
+      stats.parsedNodeCount = 0
+    }
   }
 
   return {
@@ -1909,7 +1914,6 @@ export function createStream(options: StreamOptions = {}): MarkdownStream {
     get revision() {
       return revision
     },
-    stats,
     write(chunk) {
       resetTurn()
       if (chunk.length === 0) return

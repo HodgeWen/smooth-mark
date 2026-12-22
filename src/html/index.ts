@@ -1,4 +1,5 @@
-import type { ParserExtension } from '../parser/extension'
+import type { ParserExtension } from '../model'
+import type { InternalParserExtension } from '../parser/extension'
 import { htmlBlock } from './block'
 import { htmlInline } from './inline'
 
@@ -9,5 +10,6 @@ import { htmlInline } from './inline'
  * `createMarkdownEngine({ extensions: [html()] })`。
  */
 export function html(): ParserExtension {
-  return { block: htmlBlock, inline: htmlInline }
+  const extension: InternalParserExtension = { block: htmlBlock, inline: htmlInline }
+  return extension as unknown as ParserExtension
 }

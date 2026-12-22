@@ -7,7 +7,7 @@ import {
   type MarkdownNode,
 } from '../src/index'
 import { parseBlocks } from '../src/parser'
-import { readStreamStats } from '../src/stream'
+import { createStream, createStreamStats, type StreamStats } from '../src/stream'
 
 const extensions = [gfm(), container()]
 
@@ -43,8 +43,9 @@ const shapes = [
 function streamShape(
   shape: (typeof shapes)[number],
   units: number,
-): { engine: ReturnType<typeof createMarkdownEngine>; source: string } {
-  const engine = createMarkdownEngine({ extensions })
+): { engine: ReturnType<typeof createStream>; stats: StreamStats; source: string } {
+  const stats = createStreamStats()
+  const engine = createStream({ extensions, stats })
   const units1: string[][] = [shape.open]
   for (let index = 0; index < units; index++) units1.push(shape.unit(index))
   if (shape.close.length > 0) units1.push(shape.close)
@@ -56,7 +57,7 @@ function streamShape(
     engine.write('\n')
     source += text + '\n'
   }
-  return { engine, source }
+  return { engine, stats, source }
 }
 
 describe('续解析窗口复杂度', () => {
@@ -65,8 +66,8 @@ describe('续解析窗口复杂度', () => {
     // 二次方实现（无续解析）在 N=240 时会到数万节点，远超该界。
     const perUnitBound = 40
     for (const shape of shapes) {
-      const small = readStreamStats(streamShape(shape, 60).engine)!
-      const large = readStreamStats(streamShape(shape, 240).engine)!
+      const small = streamShape(shape, 60).stats
+      const large = streamShape(shape, 240).stats
       expect(large.parsedNodeCount).toBeLessThanOrEqual(240 * perUnitBound)
       expect(large.parsedNodeCount / 240).toBeLessThan((small.parsedNodeCount / 60) * 1.6)
       expect(small.reparseCount).toBeGreaterThan(60)

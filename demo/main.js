@@ -1,13 +1,5 @@
-import {
-  container,
-  createMarkdownEngine,
-  createMarkdownRenderer,
-  gfm,
-  html,
-  math,
-  parseMarkdown,
-} from '../src/index.ts'
-import { readStreamStats } from '../src/stream/index.ts'
+import { container, createMarkdownRenderer, gfm, html, math, parseMarkdown } from '../src/index.ts'
+import { createStream, createStreamStats } from '../src/stream/index.ts'
 import { escapeHtml, htmlRenderer } from './renderer.js'
 
 const $ = (id) => document.getElementById(id)
@@ -29,11 +21,14 @@ const statUpdated = $('stat-updated')
 
 const extensions = [gfm(), math(), html(), container()]
 
+let streamStats = createStreamStats()
+
 function createEngine() {
-  return createMarkdownEngine({
+  streamStats = createStreamStats()
+  return createStream({
     extensions,
     inlineUnclosed: policySelect.value,
-    renderer: htmlRenderer,
+    stats: streamStats,
   })
 }
 
@@ -41,7 +36,7 @@ const PLACEHOLDER =
   '<p class="placeholder">点击「流式播放」，查看 4～16 字符分片下的增量解析效果。</p>'
 
 let engine = createEngine()
-const fullRenderer = createMarkdownRenderer({ renderer: htmlRenderer })
+const sharedRenderer = createMarkdownRenderer({ renderer: htmlRenderer })
 let fullNodes = []
 let mode = 'stream'
 let blockElements = new Map()
@@ -84,7 +79,7 @@ function walk(nodes) {
 }
 
 function updateStats() {
-  const stats = mode === 'stream' ? readStreamStats(engine) : undefined
+  const stats = mode === 'stream' ? streamStats : undefined
   const { total, active } = walk(mode === 'stream' ? engine.nodes : fullNodes)
   statChunks.textContent = String(chunkCount)
   statTotal.textContent = String(total)
@@ -129,7 +124,7 @@ function render() {
   let updated = 0
   try {
     const list = mode === 'stream' ? engine.nodes : fullNodes
-    const renderer = mode === 'stream' ? engine : fullRenderer
+    const renderer = sharedRenderer
     const dirty = pendingBlocks
     pendingBlocks = new Set()
     if (list.length > 0) previewEl.querySelector('.placeholder')?.remove()

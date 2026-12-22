@@ -1,4 +1,5 @@
-import type { ParserExtension } from '../parser/extension'
+import type { ParserExtension } from '../model'
+import type { InternalParserExtension } from '../parser/extension'
 import { createMathBlock } from './block'
 import { createMathInline } from './inline'
 
@@ -16,8 +17,9 @@ export interface MathOptions {
  */
 export function math(options: MathOptions = {}): ParserExtension {
   const brackets = options.brackets ?? true
-  return {
+  const extension: InternalParserExtension = {
     block: createMathBlock(brackets),
     inline: createMathInline(brackets),
   }
+  return extension as unknown as ParserExtension
 }

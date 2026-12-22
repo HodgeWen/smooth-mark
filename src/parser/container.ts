@@ -5,10 +5,11 @@ import type {
   InlineUnclosedPolicy,
   ListItemNode,
   ListNode,
+  ParserExtension,
 } from '../model'
 import { mapChildStarts, setBlockBounds, takeBlockResume } from './block-bounds'
 import { matchTaskList } from './extension'
-import type { ParserExtension } from './extension'
+import type { InternalParserExtension } from './extension'
 import {
   consumeIndent,
   extractContent,
@@ -564,7 +565,7 @@ function buildSource(
  * 同一上下文是安全的（原始 `scanBlocks` 不重置任何状态，定义只增不清）。
  */
 let probeDecodeEntity: DecodeEntity | null = null
-let probeExtensions: readonly ParserExtension[] = []
+let probeExtensions: readonly InternalParserExtension[] = []
 let probeInlineUnclosed: InlineUnclosedPolicy = 'literal'
 let probeContext: ParseContext | null = null
 
@@ -580,7 +581,11 @@ function probeContextFor(state: ScanState): ParseContext {
   ) {
     return probeContext
   }
-  const context = createContext(decodeEntity, extensions, inlineUnclosed)
+  const context = createContext(
+    decodeEntity,
+    extensions as unknown as readonly ParserExtension[],
+    inlineUnclosed,
+  )
   probeDecodeEntity = decodeEntity
   probeExtensions = extensions
   probeInlineUnclosed = inlineUnclosed
@@ -600,10 +605,6 @@ function hasOpenFenceOutsideBlockquote(nodes: BlockNode[]): boolean {
   let block = nodes[nodes.length - 1]
   while (block) {
     if (block.type === 'blockquote') return false
-    if (block.type === 'listItem') {
-      block = block.children[block.children.length - 1]
-      continue
-    }
     if (block.type === 'list') {
       const item = block.children[block.children.length - 1]
       block = item.children[item.children.length - 1]
@@ -647,7 +648,7 @@ function endsWithOpenParagraph(nodes: BlockNode[]): boolean {
 function rightmostBlock(nodes: BlockNode[]): BlockNode | null {
   let block = nodes[nodes.length - 1]
   while (block) {
-    if (block.type === 'blockquote' || block.type === 'listItem') {
+    if (block.type === 'blockquote') {
       block = block.children[block.children.length - 1]
       continue
     }

@@ -66,7 +66,10 @@ export interface MarkdownStreamHandler {
 
 /** 单遍乐观 push 事件流实例。 */
 export interface MarkdownStream {
+  /** 增量写入文本分片，同步向 handler 推送事件。 */
   write(chunk: string): void
+  /** 刷新残余缓冲、闭合全部已打开 token 并自动重置内部状态，之后可直接复用开始新文档。 */
   end(): void
+  /** 立即丢弃未闭合状态并重置内部缓冲，不触发未闭合 token 的 `close` 回调。 */
   reset(): void
 }

@@ -113,7 +113,13 @@ function isContainerType(type) {
   return type === 'list' || type === 'table' || type === 'blockquote' || type === 'container'
 }
 
-export function createChatStreamRenderer({ engine, mountEl, scrollEl, highlighter = null }) {
+export function createChatStreamRenderer({
+  engine,
+  renderer,
+  mountEl,
+  scrollEl,
+  highlighter = null,
+}) {
   const topSpacer = document.createElement('div')
   topSpacer.className = 'md-vspacer'
   const bottomSpacer = document.createElement('div')
@@ -378,7 +384,7 @@ export function createChatStreamRenderer({ engine, mountEl, scrollEl, highlighte
       registerTextHandlesDeep(node, root)
       return { el: root, handle }
     }
-    const html = engine.renderNode(node)
+    const html = renderer.renderNode(node)
     const temp = document.createElement('template')
     temp.innerHTML = html
     const first = temp.content.firstElementChild
@@ -544,7 +550,7 @@ export function createChatStreamRenderer({ engine, mountEl, scrollEl, highlighte
       rec.handle = handle
       registerTextHandlesDeep(node, root)
     } else {
-      wrapper.innerHTML = engine.renderNode(node)
+      wrapper.innerHTML = renderer.renderNode(node)
       const first = wrapper.firstElementChild
       if (first && (node.type === 'paragraph' || node.type === 'heading')) {
         rec.handle = captureInlineHandle(first, node)
@@ -1008,7 +1014,7 @@ export function createChatStreamRenderer({ engine, mountEl, scrollEl, highlighte
   }
 
   function getFullHtml() {
-    return engine.render().join('')
+    return renderer.renderToString(engine.nodes)
   }
 
   function getStats() {

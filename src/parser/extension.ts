@@ -93,8 +93,8 @@ export interface TaskListExtension {
   match(text: string): TaskListMatch | null
 }
 
-/** 一组可选语法扩展；基础语法不依赖任何具体实现。 */
-export interface ParserExtension {
+/** 内部扩展实现结构；对外经不透明句柄 `ParserExtension` 隐藏内部扫描状态。 */
+export interface InternalParserExtension {
   block?: BlockExtension
   inline?: InlineExtension
   taskList?: TaskListExtension

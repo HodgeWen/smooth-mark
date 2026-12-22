@@ -1,7 +1,6 @@
-import type { BlockNode, DecodeEntity, InlineUnclosedPolicy } from '../model'
+import type { BlockNode, DecodeEntity, InlineUnclosedPolicy, ParserExtension } from '../model'
 import type { BlockResume } from './block-bounds'
 import { matchBlockExtension } from './extension'
-import type { ParserExtension } from './extension'
 import type { LinkDefinition } from './link-definition'
 import { matchLinkDefinition } from './link-definition'
 import { parseBlockquote, parseList } from './container'
