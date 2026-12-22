@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "description": "超轻量、零运行时依赖、框架无关的流式与全量 Markdown 解析及渲染分发引擎",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HodgeWen/smoth-mark.git"
+  },
   "files": [
     "dist"
   ],
@@ -22,6 +26,7 @@
     "dev": "vp dev --open /demo/",
     "fmt": "vp fmt",
     "lint": "vp lint",
+    "release": "bun scripts/release.mjs",
     "size": "vp pack && bun scripts/size.mjs",
     "test": "vp test"
   },
