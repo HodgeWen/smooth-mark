@@ -1,6 +1,6 @@
 {
   "name": "smoth-mark",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "超轻量、零运行时依赖、框架无关的流式与全量 Markdown 解析及渲染分发引擎",
   "license": "MIT",
   "repository": {
