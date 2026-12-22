@@ -1165,7 +1165,7 @@ body {
   color: var(--amber);
 }
 
-.clean-table tbody tr.is-smoth-row {
+.clean-table tbody tr.is-smooth-row {
   background: rgba(94, 234, 212, 0.03);
 }
 

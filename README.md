@@ -1,4 +1,4 @@
-# smoth-mark
+# smooth-mark
 
 超轻量、零运行时依赖、框架无关的流式与全量 Markdown 解析及渲染分发引擎。
 
@@ -13,9 +13,9 @@
 ## 安装
 
 ```bash
-bun add smoth-mark
+bun add smooth-mark
 # 或
-npm install smoth-mark
+npm install smooth-mark
 ```
 
 ## 快速上手
@@ -23,7 +23,7 @@ npm install smoth-mark
 ### 1. 流式解析 + 共享渲染
 
 ```ts
-import { createMarkdownEngine, createMarkdownRenderer, gfm, math } from 'smoth-mark'
+import { createMarkdownEngine, createMarkdownRenderer, gfm, math } from 'smooth-mark'
 
 const engine = createMarkdownEngine({
   extensions: [gfm(), math()],
@@ -52,7 +52,7 @@ console.log(renderer.renderToString(engine.nodes))
 ### 2. 一次性全量解析
 
 ```ts
-import { createMarkdownRenderer, gfm, parseMarkdown } from 'smoth-mark'
+import { createMarkdownRenderer, gfm, parseMarkdown } from 'smooth-mark'
 
 const nodes = parseMarkdown('# Title\n\n~~old~~ **new**', {
   extensions: [gfm({ autolink: false })],
@@ -68,7 +68,7 @@ console.log(renderer.render(nodes))
 ### 3. 消费增量补丁（`StreamPatch`）
 
 ```ts
-import { createMarkdownEngine } from 'smoth-mark'
+import { createMarkdownEngine } from 'smooth-mark'
 
 const engine = createMarkdownEngine() // 不需要补丁时可传 trackPatches: false
 
@@ -81,7 +81,7 @@ for (const patch of engine.patches) {
 ### 4. 零分配事件流（原生直出 / 极限吞吐）
 
 ```ts
-import { createMarkdownStream, StreamAttr, StreamToken } from 'smoth-mark'
+import { createMarkdownStream, StreamAttr, StreamToken } from 'smooth-mark'
 
 const stream = createMarkdownStream({
   open(token) {
@@ -98,14 +98,14 @@ const stream = createMarkdownStream({
   },
 })
 
-stream.write('Hello [smoth-mark](https://example.com)')
+stream.write('Hello [smooth-mark](https://example.com)')
 stream.end() // 闭合全部 token 并自动重置，可直接复用开始下一篇文档
 ```
 
 ### 5. 流式合批调度器
 
 ```ts
-import { createMarkdownEngine, createStreamCoalescer } from 'smoth-mark'
+import { createMarkdownEngine, createStreamCoalescer } from 'smooth-mark'
 
 const engine = createMarkdownEngine()
 const coalescer = createStreamCoalescer({

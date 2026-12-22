@@ -200,7 +200,7 @@ step('类型与格式检查', 'bun', ['run', 'check'])
 step('运行测试', 'bun', ['run', 'test'])
 step('构建产物', 'bun', ['run', 'build'])
 
-const packDir = mkdtempSync(join(tmpdir(), 'smoth-mark-pack-'))
+const packDir = mkdtempSync(join(tmpdir(), 'smooth-mark-pack-'))
 try {
   step('打包 tarball', 'bun', ['pm', 'pack', '--destination', packDir])
   const tarballs = readdirSync(packDir).filter((file) => file.endsWith('.tgz'))

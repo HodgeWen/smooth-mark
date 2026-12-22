@@ -3,7 +3,7 @@
 ## 树
 
 ```text
-smoth-mark/
+smooth-mark/
 ├── src/              # 核心 Markdown 引擎源码
 │   ├── index.ts      # 唯一公开入口：底层事件流、两种节点树形态、共享渲染、全部扩展工厂与精简公开类型
 │   ├── event-stream/ # 独立底层零分配单遍乐观 push 事件流
@@ -44,7 +44,7 @@ smoth-mark/
 | model | `src/model/` | 节点类型、不透明 `ParserExtension` 句柄、`StreamPatch`、`ParseOptions` / `RenderOptions`（含 `combine`） / `EngineOptions`（含 `trackPatches`）、`MarkdownEngine`、`MarkdownRenderer`、单值渲染器契约等共享类型 | `src/model/index.ts` |
 | tests | `tests/` | 单元测试、GFM/数学/原始 HTML/自定义容器 fixtures、流式分片一致性（含随机文档中间态不变量）、追加快路径与中间态回归、块级续解析与窗口复杂度、闭合节点冻结、行内未闭合双模式、渲染分发/缓存、消费者入口导出测试 | `tests/` |
 | size-script | `scripts/size.mjs` | `bun run size` 验证可选语法、`event-stream` 与 `coalescer` 的 tree-shaking 隔离、节点树消费者产物的体积递增关系和防爆上限，详见[发布边界](ARCHITECTURE.md#技术架构) | `scripts/size.mjs` |
-| benchmarks | `benchmarks/` | 单库独立子进程顺序隔离基准（任务间冷却，独占 CPU 与堆）：全量（`smoth-mark` 全扩展 vs `commonmark`，纯核心 + HTML 端到端）、流式（`createMarkdownStream` vs `streaming-markdown`，4/8/16 分片纯事件流 + HTML 端到端 + 长活跃块线性度，附 `createMarkdownEngine` 参考）、`commonmark` 逐片重解析、冻结复杂度与渲染缓存，支持 `--only`/`--sizes`/`--cooldown` 筛选；以及 `compare.ts` 基线对照 | `benchmarks/index.ts`、`benchmarks/runner.ts`、`benchmarks/html-render.ts`、`benchmarks/compare.ts`、`benchmarks/baseline.ts`、`benchmarks/summarize.ts` |
+| benchmarks | `benchmarks/` | 单库独立子进程顺序隔离基准（任务间冷却，独占 CPU 与堆）：全量（`smooth-mark` 全扩展 vs `commonmark`，纯核心 + HTML 端到端）、流式（`createMarkdownStream` vs `streaming-markdown`，4/8/16 分片纯事件流 + HTML 端到端 + 长活跃块线性度，附 `createMarkdownEngine` 参考）、`commonmark` 逐片重解析、冻结复杂度与渲染缓存，支持 `--only`/`--sizes`/`--cooldown` 筛选；以及 `compare.ts` 基线对照 | `benchmarks/index.ts`、`benchmarks/runner.ts`、`benchmarks/html-render.ts`、`benchmarks/compare.ts`、`benchmarks/baseline.ts`、`benchmarks/summarize.ts` |
 | demo | `demo/` | `renderer.js` 提供返回单值字符串的轻量化无正则转义语义 HTML 渲染；`chat-renderer.js` 封装面向 `createMarkdownEngine` 的 `patches` 回放局部更新（`Text.appendData`/`replaceData`、容器子块 `id` 复用）、闭合块 `content-visibility: auto`、DocumentFragment 连续批提交、ResizeObserver 高度自愈、智能贴底、方向感知 overscan 与块级虚拟化；`stream-virtualizer.js` 基于 `createMarkdownStream` 顶层 `block` 偏移钩子与 `createStreamCoalescer` 实现零 AST 块级虚拟化（离屏 DocumentFragment 挂载、`rawSource.slice` 单块重放）并同步支持高亮/贴底/方向 overscan/高度自愈；`parser-worker.js` 与 `worker-client.js` 提供 Worker 异步解析、轻量补丁序列化（文本增量优先、复杂块附带预渲染 HTML 兜底）与主线程零解析 rAF 批回放虚拟化；`highlight-worker.js` 与 `css-highlighter.js` 提供零 `<span>` 的 CSS Custom Highlight 代码高亮（词法 Worker、Range 生命周期、版本校验与降级）；`virtual-core.js` 收敛共享高度估算/滚动/贴底/批提交/ResizeObserver/帧统计工具；`main.js` 由 `patches` 驱动编辑与流式演示，`nodes.js` 展示节点，`bench.html` 以双 Tab 隔离实景流式与纯性能基准：`live-arena.js` 配合 `ai-corpus.js` 在单一舞台按顺序逐库独占运行实景 AI 流（跑完销毁并冷却 400 ms，实时更新排行榜与可点击回放），`bench.js` 通过每次新建并销毁的独立 `bench-worker.js` 与顺序离屏 DOM 运行纯性能基准 | `demo/index.html`、`demo/nodes.html`、`demo/bench.html` |
 
 ## 依赖

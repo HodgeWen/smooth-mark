@@ -178,10 +178,10 @@ export function renderBlocksToHtml(nodes: readonly BlockNode[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// 静态开闭标签表：smoth-mark 事件流（1..33）与 streaming-markdown（1..31）
+// 静态开闭标签表：smooth-mark 事件流（1..33）与 streaming-markdown（1..31）
 // ---------------------------------------------------------------------------
 
-const SMOTH_OPEN: readonly string[] = [
+const SMOOTH_OPEN: readonly string[] = [
   '',
   '', // 1 Document
   '<p>', // 2 Paragraph
@@ -218,7 +218,7 @@ const SMOTH_OPEN: readonly string[] = [
   '<div class="container"', // 33 Container (attr slot)
 ]
 
-const SMOTH_HEAD_END: readonly string[] = [
+const SMOOTH_HEAD_END: readonly string[] = [
   '',
   '',
   '',
@@ -255,7 +255,7 @@ const SMOTH_HEAD_END: readonly string[] = [
   '>', // 33 Container
 ]
 
-const SMOTH_CLOSE: readonly string[] = [
+const SMOOTH_CLOSE: readonly string[] = [
   '',
   '', // 1 Document
   '</p>', // 2 Paragraph
@@ -292,14 +292,14 @@ const SMOTH_CLOSE: readonly string[] = [
   '</div>', // 33 Container
 ]
 
-/** smoth-mark HTML 字符串事件流处理器：复用数组缓冲与 O(1) 属性槽位回填。 */
-export interface SmothHtmlHandler extends MarkdownStreamHandler {
+/** smooth-mark HTML 字符串事件流处理器：复用数组缓冲与 O(1) 属性槽位回填。 */
+export interface SmoothHtmlHandler extends MarkdownStreamHandler {
   getHtml(): string
   reset(): void
 }
 
-/** 创建零分配、面向基准对比的 smoth-mark HTML 事件流处理器。 */
-export function createSmothHtmlHandler(): SmothHtmlHandler {
+/** 创建零分配、面向基准对比的 smooth-mark HTML 事件流处理器。 */
+export function createSmoothHtmlHandler(): SmoothHtmlHandler {
   const parts: string[] = []
   let stack = new Uint8Array(64)
   let slots = new Int32Array(64)
@@ -318,14 +318,14 @@ export function createSmothHtmlHandler(): SmothHtmlHandler {
         slots = nextSlots
       }
       stack[sp] = token
-      const headEnd = SMOTH_HEAD_END[token]!
+      const headEnd = SMOOTH_HEAD_END[token]!
       if (headEnd !== '') {
         slots[sp] = len
-        parts[len++] = SMOTH_OPEN[token]!
+        parts[len++] = SMOOTH_OPEN[token]!
         parts[len++] = headEnd
       } else {
         slots[sp] = -1
-        const openTag = SMOTH_OPEN[token]!
+        const openTag = SMOOTH_OPEN[token]!
         if (openTag !== '') parts[len++] = openTag
         else if (token === StreamToken.HtmlBlock || token === StreamToken.HtmlInline) rawDepth++
       }
@@ -333,7 +333,7 @@ export function createSmothHtmlHandler(): SmothHtmlHandler {
     },
     close(token: StreamTokenType): void {
       sp--
-      const closeTag = SMOTH_CLOSE[token]!
+      const closeTag = SMOOTH_CLOSE[token]!
       if (closeTag !== '') parts[len++] = closeTag
       else if (token === StreamToken.HtmlBlock || token === StreamToken.HtmlInline) rawDepth--
     },
@@ -502,7 +502,7 @@ interface SmdHtmlData {
   sp: number
 }
 
-/** streaming-markdown HTML 字符串渲染器：与 createSmothHtmlHandler 使用完全同构的逃逸、缓冲与标签表。 */
+/** streaming-markdown HTML 字符串渲染器：与 createSmoothHtmlHandler 使用完全同构的逃逸、缓冲与标签表。 */
 export interface SmdHtmlRenderer extends Renderer<SmdHtmlData> {
   getHtml(): string
   reset(): void
@@ -567,7 +567,7 @@ function smdSetAttr(data: SmdHtmlData, attr: Attr, value: string): void {
   }
 }
 
-/** 创建与 createSmothHtmlHandler 绝对同口径的 streaming-markdown HTML 渲染器。 */
+/** 创建与 createSmoothHtmlHandler 绝对同口径的 streaming-markdown HTML 渲染器。 */
 export function createSmdHtmlRenderer(): SmdHtmlRenderer {
   const data: SmdHtmlData = {
     parts: [],
@@ -619,7 +619,7 @@ interface DomDocument {
 
 declare const document: DomDocument
 
-const SMOTH_DOM_TAGS: readonly string[] = [
+const SMOOTH_DOM_TAGS: readonly string[] = [
   '',
   '', // 1 Document
   'p', // 2 Paragraph
@@ -656,13 +656,13 @@ const SMOTH_DOM_TAGS: readonly string[] = [
   'div', // 33 Container
 ]
 
-/** smoth-mark 原生 DOM 事件流处理器，支持 reset(nextRoot) 复跑。 */
-export interface SmothDomHandler extends MarkdownStreamHandler {
+/** smooth-mark 原生 DOM 事件流处理器，支持 reset(nextRoot) 复跑。 */
+export interface SmoothDomHandler extends MarkdownStreamHandler {
   reset(nextRoot?: DomElement): void
 }
 
 /** 创建使用 document.createElement + 元素栈 + Text.appendData 直出 DOM 的处理器。 */
-export function createSmothDomHandler(root: DomElement): SmothDomHandler {
+export function createSmoothDomHandler(root: DomElement): SmoothDomHandler {
   const nodes: DomElement[] = [root]
   let index = 0
   let lastText: DomText | null = null
@@ -679,7 +679,7 @@ export function createSmothDomHandler(root: DomElement): SmothDomHandler {
       if (token === StreamToken.CodeBlock || token === StreamToken.CodeFence) {
         parent = parent.appendChild(document.createElement('pre'))
       }
-      const element = document.createElement(SMOTH_DOM_TAGS[token]!)
+      const element = document.createElement(SMOOTH_DOM_TAGS[token]!)
       if (token === StreamToken.Checkbox) {
         element.type = 'checkbox'
         element.disabled = true

@@ -125,7 +125,7 @@ if (!(await Bun.file(entry).exists())) {
   process.exit(1)
 }
 
-const directory = mkdtempSync(join(tmpdir(), 'smoth-mark-size-'))
+const directory = mkdtempSync(join(tmpdir(), 'smooth-mark-size-'))
 try {
   const results = {}
   for (const [name, source] of Object.entries(fixtures)) {

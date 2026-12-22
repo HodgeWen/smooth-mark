@@ -1,5 +1,5 @@
 /**
- * smoth-mark 同进程稳态对照基准（性能验收的唯一测法）。
+ * smooth-mark 同进程稳态对照基准（性能验收的唯一测法）。
  *
  * 用法：
  *   bun benchmarks/baseline.ts 9c54235   # 先把基线提交的 src 副本导出到仓库外临时目录

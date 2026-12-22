@@ -1,6 +1,6 @@
 import * as smd from 'streaming-markdown'
 import { createBenchmarkDocument } from '../benchmarks/documents.ts'
-import { createSmothDomHandler, escapeHtml } from '../benchmarks/html-render.ts'
+import { createSmoothDomHandler, escapeHtml } from '../benchmarks/html-render.ts'
 import { formatDuration, formatSpeedup, median } from '../benchmarks/timing.ts'
 import { createMarkdownStream } from '../src/index.ts'
 import { initLiveArena } from './live-arena.js'
@@ -27,13 +27,13 @@ function nextFrames(count = 2) {
   })
 }
 
-function ratioBadge(other, smoth, minLead = 1) {
-  if (smoth === null || other === null) return '<span class="muted">—</span>'
-  const ratio = smoth > 0 ? other / smoth : Infinity
+function ratioBadge(other, smooth, minLead = 1) {
+  if (smooth === null || other === null) return '<span class="muted">—</span>'
+  const ratio = smooth > 0 ? other / smooth : Infinity
   const pass = ratio >= minLead
   const label =
     minLead > 1
-      ? `${formatSpeedup(other, smoth)}`
+      ? `${formatSpeedup(other, smooth)}`
       : ratio >= 1
         ? `${ratio.toFixed(2)}× 快`
         : `${(1 / ratio).toFixed(2)}× 慢`
@@ -68,13 +68,13 @@ function initSteadyBenchmark(onBeforeStart) {
     return {
       doc,
       oneShot: [
-        { mode: 'core', label: '纯核心解析', smoth: null, cm: null },
-        { mode: 'html', label: 'HTML 端到端', smoth: null, cm: null },
+        { mode: 'core', label: '纯核心解析', smooth: null, cm: null },
+        { mode: 'html', label: 'HTML 端到端', smooth: null, cm: null },
       ],
       stream: CHUNK_SIZES.flatMap((chunkSize) => [
-        { chunkSize, kind: 'pure', label: '纯事件流', smoth: null, smd: null, engine: null },
-        { chunkSize, kind: 'html', label: 'HTML 端到端', smoth: null, smd: null, engine: null },
-        { chunkSize, kind: 'dom', label: '离屏 DOM', smoth: null, smd: null, engine: null },
+        { chunkSize, kind: 'pure', label: '纯事件流', smooth: null, smd: null, engine: null },
+        { chunkSize, kind: 'html', label: 'HTML 端到端', smooth: null, smd: null, engine: null },
+        { chunkSize, kind: 'dom', label: '离屏 DOM', smooth: null, smd: null, engine: null },
       ]),
       reparse: CHUNK_SIZES.map((chunkSize) => ({
         chunkSize,
@@ -92,11 +92,11 @@ function initSteadyBenchmark(onBeforeStart) {
         (row) => `
           <tr>
             <td>${escapeHtml(row.label)}</td>
-            <td class="num is-accent">${fmtCell(row.smoth)}</td>
+            <td class="num is-accent">${fmtCell(row.smooth)}</td>
             <td class="num">${fmtCell(row.cm)}</td>
             <td class="num">${ratioBadge(
               typeof row.cm === 'number' ? row.cm : null,
-              typeof row.smoth === 'number' ? row.smoth : null,
+              typeof row.smooth === 'number' ? row.smooth : null,
             )}</td>
           </tr>
         `,
@@ -107,7 +107,7 @@ function initSteadyBenchmark(onBeforeStart) {
         <thead>
           <tr>
             <th>口径</th>
-            <th class="num">smoth-mark（全扩展）</th>
+            <th class="num">smooth-mark（全扩展）</th>
             <th class="num">commonmark</th>
             <th class="num">对比</th>
           </tr>
@@ -118,7 +118,7 @@ function initSteadyBenchmark(onBeforeStart) {
 
     const streamRows = state.stream
       .map((row) => {
-        const smothNum = typeof row.smoth === 'number' ? row.smoth : null
+        const smoothNum = typeof row.smooth === 'number' ? row.smooth : null
         const smdNum = typeof row.smd === 'number' ? row.smd : null
         const engineCell =
           row.kind === 'pure' ? fmtCell(row.engine) : '<span class="muted">—</span>'
@@ -126,9 +126,9 @@ function initSteadyBenchmark(onBeforeStart) {
           <tr>
             <td>${row.chunkSize} 字符</td>
             <td>${escapeHtml(row.label)}</td>
-            <td class="num is-accent">${fmtCell(row.smoth)}</td>
+            <td class="num is-accent">${fmtCell(row.smooth)}</td>
             <td class="num">${fmtCell(row.smd)}</td>
-            <td class="num">${ratioBadge(smdNum, smothNum)}</td>
+            <td class="num">${ratioBadge(smdNum, smoothNum)}</td>
             <td class="num">${engineCell}</td>
           </tr>
         `
@@ -140,7 +140,7 @@ function initSteadyBenchmark(onBeforeStart) {
           <tr>
             <th>分片</th>
             <th>口径</th>
-            <th class="num">smoth-stream</th>
+            <th class="num">smooth-stream</th>
             <th class="num">streaming-markdown</th>
             <th class="num">对比</th>
             <th class="num">engine 参考</th>
@@ -171,7 +171,7 @@ function initSteadyBenchmark(onBeforeStart) {
         <thead>
           <tr>
             <th>分片（固定 10 KB）</th>
-            <th class="num">smoth-engine</th>
+            <th class="num">smooth-engine</th>
             <th class="num">commonmark 逐片重解析</th>
             <th class="num">领先（门禁 ≥10×）</th>
           </tr>
@@ -251,13 +251,13 @@ function initSteadyBenchmark(onBeforeStart) {
 
     for (const row of state.oneShot) {
       steps.push({
-        label: `全量 · ${row.label} · smoth-mark`,
+        label: `全量 · ${row.label} · smooth-mark`,
         markRunning: () => {
-          row.smoth = 'running'
+          row.smooth = 'running'
         },
         run: async () => {
-          row.smoth = await runInFreshWorker(
-            { kind: 'oneshot', sizeBytes, mode: row.mode, lib: 'smoth-mark' },
+          row.smooth = await runInFreshWorker(
+            { kind: 'oneshot', sizeBytes, mode: row.mode, lib: 'smooth-mark' },
             token,
           )
         },
@@ -279,18 +279,18 @@ function initSteadyBenchmark(onBeforeStart) {
     for (const row of state.stream) {
       if (row.kind === 'dom') continue
       steps.push({
-        label: `流式 ${row.chunkSize}字 · ${row.label} · smoth-stream`,
+        label: `流式 ${row.chunkSize}字 · ${row.label} · smooth-stream`,
         markRunning: () => {
-          row.smoth = 'running'
+          row.smooth = 'running'
         },
         run: async () => {
-          row.smoth = await runInFreshWorker(
+          row.smooth = await runInFreshWorker(
             {
               kind: 'stream',
               sizeBytes,
               chunkSize: row.chunkSize,
               mode: row.kind,
-              lib: 'smoth-mark',
+              lib: 'smooth-mark',
             },
             token,
           )
@@ -316,7 +316,7 @@ function initSteadyBenchmark(onBeforeStart) {
       })
       if (row.kind === 'pure') {
         steps.push({
-          label: `流式 ${row.chunkSize}字 · smoth-engine 参考`,
+          label: `流式 ${row.chunkSize}字 · smooth-engine 参考`,
           markRunning: () => {
             row.engine = 'running'
           },
@@ -327,7 +327,7 @@ function initSteadyBenchmark(onBeforeStart) {
                 sizeBytes,
                 chunkSize: row.chunkSize,
                 mode: 'pure',
-                lib: 'smoth-engine',
+                lib: 'smooth-engine',
               },
               token,
             )
@@ -346,17 +346,17 @@ function initSteadyBenchmark(onBeforeStart) {
       if (row.kind !== 'dom') continue
       const chunkSize = row.chunkSize
       steps.push({
-        label: `离屏 DOM ${chunkSize}字 · smoth-stream`,
+        label: `离屏 DOM ${chunkSize}字 · smooth-stream`,
         cooldownMs: DOM_COOLDOWN_MS,
         markRunning: () => {
-          row.smoth = 'running'
+          row.smooth = 'running'
         },
         run: async () => {
           await nextFrames(2)
           let blackhole = 0
-          row.smoth = measureDomSingle(() => {
+          row.smooth = measureDomSingle(() => {
             const root = document.createElement('div')
-            const stream = createMarkdownStream(createSmothDomHandler(root))
+            const stream = createMarkdownStream(createSmoothDomHandler(root))
             for (let offset = 0; offset < text.length; offset += chunkSize) {
               stream.write(text.slice(offset, offset + chunkSize))
             }
@@ -394,7 +394,7 @@ function initSteadyBenchmark(onBeforeStart) {
     for (const row of state.reparse) {
       if (sizeBytes !== 10240) {
         steps.push({
-          label: `10 KB 增量参考 ${row.chunkSize}字 · smoth-engine`,
+          label: `10 KB 增量参考 ${row.chunkSize}字 · smooth-engine`,
           markRunning: () => {
             row.engine = 'running'
           },
@@ -405,7 +405,7 @@ function initSteadyBenchmark(onBeforeStart) {
                 sizeBytes: 10240,
                 chunkSize: row.chunkSize,
                 mode: 'pure',
-                lib: 'smoth-engine',
+                lib: 'smooth-engine',
               },
               token,
             )

@@ -1,5 +1,5 @@
 /**
- * smoth-mark 统一性能基准（单库独立子进程顺序执行 + 任务间冷却）。
+ * smooth-mark 统一性能基准（单库独立子进程顺序执行 + 任务间冷却）。
  *
  * 用法：
  *   bun benchmarks/index.ts [--only=oneshot,stream,reparse,long-block,freeze,render]
@@ -169,35 +169,35 @@ function mark(passed: boolean): string {
 // ---------- 各赛道执行 ----------
 
 async function runOneshotTrack(sizesKb: readonly number[], cooldownMs: number): Promise<boolean> {
-  console.log('\n## 1. 全量解析 vs commonmark（smoth-mark 开启全扩展）')
+  console.log('\n## 1. 全量解析 vs commonmark（smooth-mark 开启全扩展）')
   const rows: string[][] = []
   let passed = true
 
   for (const sizeKb of sizesKb) {
     const sizeBytes = sizeKb * 1024
     for (const mode of ['core', 'html'] as const) {
-      const smoth = await runIsolated<TimingOutput>(
-        { kind: 'oneshot', sizeBytes, mode, lib: 'smoth-mark' },
+      const smooth = await runIsolated<TimingOutput>(
+        { kind: 'oneshot', sizeBytes, mode, lib: 'smooth-mark' },
         cooldownMs,
       )
       const cm = await runIsolated<TimingOutput>(
         { kind: 'oneshot', sizeBytes, mode, lib: 'commonmark' },
         cooldownMs,
       )
-      const ok = smoth.medianMs < cm.medianMs
+      const ok = smooth.medianMs < cm.medianMs
       passed = passed && ok
       rows.push([
         `${sizeKb} KB`,
         mode === 'core' ? '纯核心解析' : 'HTML 端到端',
-        formatDuration(smoth.medianMs),
+        formatDuration(smooth.medianMs),
         formatDuration(cm.medianMs),
-        ratioText(cm.medianMs, smoth.medianMs),
+        ratioText(cm.medianMs, smooth.medianMs),
         mark(ok),
       ])
     }
   }
 
-  printTable(['规模', '口径', 'smoth-mark', 'commonmark', '领先倍率', '判定'], rows, [
+  printTable(['规模', '口径', 'smooth-mark', 'commonmark', '领先倍率', '判定'], rows, [
     'left',
     'left',
     'right',
@@ -220,8 +220,8 @@ async function runStreamTrack(
   for (const sizeKb of sizesKb) {
     const sizeBytes = sizeKb * 1024
     for (const chunkSize of CHUNK_SIZES) {
-      const smothPure = await runIsolated<TimingOutput>(
-        { kind: 'stream', sizeBytes, chunkSize, mode: 'pure', lib: 'smoth-mark' },
+      const smoothPure = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'pure', lib: 'smooth-mark' },
         cooldownMs,
       )
       const smdPure = await runIsolated<TimingOutput>(
@@ -229,41 +229,41 @@ async function runStreamTrack(
         cooldownMs,
       )
       const engine = await runIsolated<TimingOutput>(
-        { kind: 'stream', sizeBytes, chunkSize, mode: 'pure', lib: 'smoth-engine' },
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'pure', lib: 'smooth-engine' },
         cooldownMs,
       )
       if (sizeKb === 10) engine10Kb.set(chunkSize, engine.medianMs)
 
-      const pureOk = smothPure.medianMs < smdPure.medianMs
+      const pureOk = smoothPure.medianMs < smdPure.medianMs
       passed = passed && pureOk
       rows.push([
         `${sizeKb} KB`,
         `${chunkSize} 字符`,
         '纯事件流',
-        formatDuration(smothPure.medianMs),
+        formatDuration(smoothPure.medianMs),
         formatDuration(smdPure.medianMs),
-        ratioText(smdPure.medianMs, smothPure.medianMs),
+        ratioText(smdPure.medianMs, smoothPure.medianMs),
         formatDuration(engine.medianMs),
         mark(pureOk),
       ])
 
-      const smothHtml = await runIsolated<TimingOutput>(
-        { kind: 'stream', sizeBytes, chunkSize, mode: 'html', lib: 'smoth-mark' },
+      const smoothHtml = await runIsolated<TimingOutput>(
+        { kind: 'stream', sizeBytes, chunkSize, mode: 'html', lib: 'smooth-mark' },
         cooldownMs,
       )
       const smdHtml = await runIsolated<TimingOutput>(
         { kind: 'stream', sizeBytes, chunkSize, mode: 'html', lib: 'streaming-markdown' },
         cooldownMs,
       )
-      const htmlOk = smothHtml.medianMs < smdHtml.medianMs
+      const htmlOk = smoothHtml.medianMs < smdHtml.medianMs
       passed = passed && htmlOk
       rows.push([
         `${sizeKb} KB`,
         `${chunkSize} 字符`,
         'HTML 端到端',
-        formatDuration(smothHtml.medianMs),
+        formatDuration(smoothHtml.medianMs),
         formatDuration(smdHtml.medianMs),
-        ratioText(smdHtml.medianMs, smothHtml.medianMs),
+        ratioText(smdHtml.medianMs, smoothHtml.medianMs),
         '—',
         mark(htmlOk),
       ])
@@ -271,7 +271,7 @@ async function runStreamTrack(
   }
 
   printTable(
-    ['规模', '分片', '口径', 'smoth-stream', 'streaming-md', '领先倍率', 'engine 参考', '判定'],
+    ['规模', '分片', '口径', 'smooth-stream', 'streaming-md', '领先倍率', 'engine 参考', '判定'],
     rows,
     ['left', 'left', 'left', 'right', 'right', 'right', 'right', 'left'],
   )
@@ -290,7 +290,7 @@ async function runReparseTrack(
     let engineMs = engine10Kb.get(chunkSize)
     if (engineMs === undefined) {
       const engine = await runIsolated<TimingOutput>(
-        { kind: 'stream', sizeBytes: 10 * 1024, chunkSize, mode: 'pure', lib: 'smoth-engine' },
+        { kind: 'stream', sizeBytes: 10 * 1024, chunkSize, mode: 'pure', lib: 'smooth-engine' },
         cooldownMs,
       )
       engineMs = engine.medianMs
@@ -310,7 +310,7 @@ async function runReparseTrack(
     ])
   }
 
-  printTable(['分片', 'smoth-engine', 'commonmark 重解析', '领先倍率', '判定'], rows, [
+  printTable(['分片', 'smooth-engine', 'commonmark 重解析', '领先倍率', '判定'], rows, [
     'left',
     'right',
     'right',
@@ -328,11 +328,11 @@ async function runLongBlockTrack(cooldownMs: number): Promise<boolean> {
   for (let index = 0; index < longBlockScenarios.length; index++) {
     const scenario = longBlockScenarios[index]!
     const eng1 = await runIsolated<TimingOutput>(
-      { kind: 'long-block', scenarioIndex: index, scale: 1, lib: 'smoth-engine' },
+      { kind: 'long-block', scenarioIndex: index, scale: 1, lib: 'smooth-engine' },
       cooldownMs,
     )
     const eng2 = await runIsolated<TimingOutput>(
-      { kind: 'long-block', scenarioIndex: index, scale: 2, lib: 'smoth-engine' },
+      { kind: 'long-block', scenarioIndex: index, scale: 2, lib: 'smooth-engine' },
       cooldownMs,
     )
     const engGrowth = eng2.medianMs / eng1.medianMs
@@ -340,7 +340,7 @@ async function runLongBlockTrack(cooldownMs: number): Promise<boolean> {
     passed = passed && engOk
     rows.push([
       scenario.name,
-      'smoth-engine',
+      'smooth-engine',
       `${formatDuration(eng1.medianMs)} (max ${formatDuration(eng1.maxChunkMs ?? 0)})`,
       `${formatDuration(eng2.medianMs)} (max ${formatDuration(eng2.maxChunkMs ?? 0)})`,
       `2N/N ${engGrowth.toFixed(2)}×`,
@@ -348,11 +348,11 @@ async function runLongBlockTrack(cooldownMs: number): Promise<boolean> {
     ])
 
     const stream1 = await runIsolated<TimingOutput>(
-      { kind: 'long-block', scenarioIndex: index, scale: 1, lib: 'smoth-stream' },
+      { kind: 'long-block', scenarioIndex: index, scale: 1, lib: 'smooth-stream' },
       cooldownMs,
     )
     const stream2 = await runIsolated<TimingOutput>(
-      { kind: 'long-block', scenarioIndex: index, scale: 2, lib: 'smoth-stream' },
+      { kind: 'long-block', scenarioIndex: index, scale: 2, lib: 'smooth-stream' },
       cooldownMs,
     )
     const streamGrowth = stream2.medianMs / stream1.medianMs
@@ -360,7 +360,7 @@ async function runLongBlockTrack(cooldownMs: number): Promise<boolean> {
     passed = passed && streamOk
     rows.push([
       scenario.name,
-      'smoth-stream',
+      'smooth-stream',
       formatDuration(stream1.medianMs),
       formatDuration(stream2.medianMs),
       `2N/N ${streamGrowth.toFixed(2)}×`,
@@ -383,7 +383,7 @@ async function runLongBlockTrack(cooldownMs: number): Promise<boolean> {
         'streaming-md',
         formatDuration(smd1.medianMs),
         formatDuration(smd2.medianMs),
-        `smoth 快 ${ratioText(smd1.medianMs, stream1.medianMs)} / ${ratioText(smd2.medianMs, stream2.medianMs)}`,
+        `smooth 快 ${ratioText(smd1.medianMs, stream1.medianMs)} / ${ratioText(smd2.medianMs, stream2.medianMs)}`,
         mark(vsSmdOk),
       ])
     }
@@ -458,7 +458,7 @@ async function main(): Promise<void> {
   if (options.tracks.size === 0) return
 
   const cpu = os.cpus()[0]?.model ?? 'unknown'
-  console.log('smoth-mark 顺序隔离性能基准（单库独立子进程，独占 CPU）')
+  console.log('smooth-mark 顺序隔离性能基准（单库独立子进程，独占 CPU）')
   console.log(
     `环境：Bun ${Bun.version} · ${os.platform()}/${os.arch()} · ${cpu} · 进程冷却 ${options.cooldownMs} ms`,
   )

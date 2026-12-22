@@ -1,7 +1,7 @@
 import { createBenchmarkDocument } from '../benchmarks/documents.ts'
 import {
   createSmdHtmlRenderer,
-  createSmothHtmlHandler,
+  createSmoothHtmlHandler,
   renderBlocksToHtml,
 } from '../benchmarks/html-render.ts'
 import { median, percentile } from '../benchmarks/timing.ts'
@@ -20,7 +20,7 @@ const STREAM_STEADY = {
   rounds: 15,
 }
 
-const smothNoop = { open() {}, close() {}, text() {}, attr() {} }
+const smoothNoop = { open() {}, close() {}, text() {}, attr() {} }
 const smdNoop = {
   data: undefined,
   add_token() {},
@@ -73,7 +73,7 @@ async function runTask(task) {
 
   if (task.kind === 'oneshot') {
     const batch = doc.bytes > 20 * 1024 ? 4 : 10
-    if (task.lib === 'smoth-mark') {
+    if (task.lib === 'smooth-mark') {
       const { container, gfm, html, math, parseMarkdown } = await import('../src/index.ts')
       const extensions = [gfm(), math(), html(), container()]
       const run =
@@ -111,18 +111,18 @@ async function runTask(task) {
 
   if (task.kind === 'stream') {
     const chunkSize = task.chunkSize
-    if (task.lib === 'smoth-mark') {
+    if (task.lib === 'smooth-mark') {
       const { createMarkdownStream } = await import('../src/index.ts')
       if (task.mode === 'pure') {
         return measureSteady(() => {
-          const stream = createMarkdownStream(smothNoop)
+          const stream = createMarkdownStream(smoothNoop)
           for (let offset = 0; offset < text.length; offset += chunkSize) {
             stream.write(text.slice(offset, offset + chunkSize))
           }
           stream.end()
         }, STREAM_STEADY)
       }
-      const handler = createSmothHtmlHandler()
+      const handler = createSmoothHtmlHandler()
       return measureSteady(() => {
         handler.reset()
         const stream = createMarkdownStream(handler)
@@ -134,7 +134,7 @@ async function runTask(task) {
       }, STREAM_STEADY)
     }
 
-    if (task.lib === 'smoth-engine') {
+    if (task.lib === 'smooth-engine') {
       const { container, createMarkdownEngine, gfm, html, math } = await import('../src/index.ts')
       const extensions = [gfm(), math(), html(), container()]
       return measureSteady(() => {

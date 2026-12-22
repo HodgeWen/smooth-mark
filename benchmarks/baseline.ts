@@ -19,7 +19,7 @@ function run(command: readonly string[], options?: { cwd?: string }): string {
 }
 
 const repoRoot = run(['git', 'rev-parse', '--show-toplevel'])
-const target = run(['mktemp', '-d', '/tmp/smoth-mark-baseline-XXXXXX'])
+const target = run(['mktemp', '-d', '/tmp/smooth-mark-baseline-XXXXXX'])
 
 const archive = Bun.spawnSync(['git', 'archive', commit, 'src'], { cwd: repoRoot })
 if (!archive.success) {

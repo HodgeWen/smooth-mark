@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "smoth-mark",
+      "name": "smooth-mark",
       "devDependencies": {
         "@types/commonmark": "^0.27.10",
         "commonmark": "^0.31.2",

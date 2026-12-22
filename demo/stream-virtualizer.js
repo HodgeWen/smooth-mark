@@ -23,7 +23,7 @@ import {
   nowMs,
 } from './virtual-core.js'
 
-/** 与 benchmarks/html-render.ts 的 createSmothDomHandler 保持同构标签映射。 */
+/** 与 benchmarks/html-render.ts 的 createSmoothDomHandler 保持同构标签映射。 */
 const TOKEN_TAGS = [
   '',
   '', // 1 Document

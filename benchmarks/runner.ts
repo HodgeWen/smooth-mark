@@ -1,10 +1,10 @@
 import { createBenchmarkDocument, freezeScenarios, longBlockScenarios } from './documents'
-import { createSmdHtmlRenderer, createSmothHtmlHandler, renderBlocksToHtml } from './html-render'
+import { createSmdHtmlRenderer, createSmoothHtmlHandler, renderBlocksToHtml } from './html-render'
 import { median, now, percentile } from './timing'
 
-export type OneshotLib = 'smoth-mark' | 'commonmark'
-export type StreamLib = 'smoth-mark' | 'streaming-markdown' | 'smoth-engine'
-export type LongBlockLib = 'smoth-stream' | 'smoth-engine' | 'streaming-markdown'
+export type OneshotLib = 'smooth-mark' | 'commonmark'
+export type StreamLib = 'smooth-mark' | 'streaming-markdown' | 'smooth-engine'
+export type LongBlockLib = 'smooth-stream' | 'smooth-engine' | 'streaming-markdown'
 
 export type BenchCase =
   | {
@@ -90,7 +90,7 @@ const LONG_BLOCK_STEADY: SteadyOptions = {
   rounds: 11,
 }
 
-const smothNoop = { open() {}, close() {}, text() {}, attr() {} }
+const smoothNoop = { open() {}, close() {}, text() {}, attr() {} }
 const smdNoop = {
   data: undefined,
   add_token() {},
@@ -145,7 +145,7 @@ async function runOneshotCase(
   const text = doc.text
   const batch = doc.bytes > 20 * 1024 ? 4 : 12
 
-  if (spec.lib === 'smoth-mark') {
+  if (spec.lib === 'smooth-mark') {
     const { container, gfm, html, math, parseMarkdown } = await import('../src/index')
     const extensions = [gfm(), math(), html(), container()]
     const run =
@@ -186,18 +186,18 @@ async function runStreamCase(spec: Extract<BenchCase, { kind: 'stream' }>): Prom
   const text = doc.text
   const chunkSize = spec.chunkSize
 
-  if (spec.lib === 'smoth-mark') {
+  if (spec.lib === 'smooth-mark') {
     const { createMarkdownStream } = await import('../src/index')
     if (spec.mode === 'pure') {
       return measureSteady(() => {
-        const stream = createMarkdownStream(smothNoop)
+        const stream = createMarkdownStream(smoothNoop)
         for (let offset = 0; offset < text.length; offset += chunkSize) {
           stream.write(text.slice(offset, offset + chunkSize))
         }
         stream.end()
       }, STREAM_STEADY)
     }
-    const handler = createSmothHtmlHandler()
+    const handler = createSmoothHtmlHandler()
     return measureSteady(() => {
       handler.reset()
       const stream = createMarkdownStream(handler)
@@ -209,7 +209,7 @@ async function runStreamCase(spec: Extract<BenchCase, { kind: 'stream' }>): Prom
     }, STREAM_STEADY)
   }
 
-  if (spec.lib === 'smoth-engine') {
+  if (spec.lib === 'smooth-engine') {
     const { container, createMarkdownEngine, gfm, html, math } = await import('../src/index')
     const extensions = [gfm(), math(), html(), container()]
     return measureSteady(() => {
@@ -271,7 +271,7 @@ async function runLongBlockCase(
   const source = scenario.build(scenario.units * spec.scale)
   const chunkSize = 16
 
-  if (spec.lib === 'smoth-engine') {
+  if (spec.lib === 'smooth-engine') {
     const { container, createMarkdownEngine, gfm, html, math } = await import('../src/index')
     const extensions = [gfm(), math(), html(), container()]
 
@@ -314,10 +314,10 @@ async function runLongBlockCase(
     }
   }
 
-  if (spec.lib === 'smoth-stream') {
+  if (spec.lib === 'smooth-stream') {
     const { createMarkdownStream } = await import('../src/index')
     return measureSteady(() => {
-      const stream = createMarkdownStream(smothNoop)
+      const stream = createMarkdownStream(smoothNoop)
       for (let offset = 0; offset < source.length; offset += chunkSize) {
         stream.write(source.slice(offset, offset + chunkSize))
       }

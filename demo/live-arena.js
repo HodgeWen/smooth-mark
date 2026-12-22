@@ -49,31 +49,31 @@ const FRAME_STRATEGY_PATCHES = {
 
 const LANE_DEFS = [
   {
-    id: 'smoth-stream',
-    title: 'smoth-mark · stream',
+    id: 'smooth-stream',
+    title: 'smooth-mark · stream',
     tag: '零 AST 虚拟化',
-    isSmoth: true,
+    isSmooth: true,
     isVirtualized: true,
   },
   {
-    id: 'smoth-engine',
-    title: 'smoth-mark · engine',
+    id: 'smooth-engine',
+    title: 'smooth-mark · engine',
     tag: 'Patch 增量 + 虚拟化',
-    isSmoth: true,
+    isSmooth: true,
     isVirtualized: true,
   },
   {
     id: 'smd',
     title: 'streaming-markdown',
     tag: '原生 DOM 直写',
-    isSmoth: false,
+    isSmooth: false,
     isVirtualized: false,
   },
   {
     id: 'commonmark',
     title: 'commonmark',
     tag: '帧合批全量重建',
-    isSmoth: false,
+    isSmooth: false,
     isVirtualized: false,
   },
 ]
@@ -201,7 +201,7 @@ function createLaneSession(id, mountEl, scrollEl, options) {
     }
   }
 
-  if (id === 'smoth-stream') {
+  if (id === 'smooth-stream') {
     const highlighter = createCssCodeHighlighter({ enabled: options.highlight })
     const virtualizer = createStreamVirtualizer({ mountEl, scrollEl, highlighter })
     virtualizer.configure(options.strategyPatch)
@@ -242,7 +242,7 @@ function createLaneSession(id, mountEl, scrollEl, options) {
     }
   }
 
-  // smoth-engine：本地或 Worker 模式
+  // smooth-engine：本地或 Worker 模式
   const highlighter = createCssCodeHighlighter({ enabled: options.highlight })
   if (options.workerMode) {
     const client = createWorkerClient({
@@ -507,7 +507,7 @@ export function initLiveArena(hooks = {}) {
         const isCurrent = activeLaneId === def.id
         const isSelectedPreview = !running && previewLaneId === def.id
         const rowClass = [
-          def.isSmoth ? 'is-smoth-row' : '',
+          def.isSmooth ? 'is-smooth-row' : '',
           isCurrent ? 'is-active-row' : '',
           isSelectedPreview ? 'is-selected-row' : '',
         ]
