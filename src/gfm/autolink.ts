@@ -96,6 +96,7 @@ export function checkEmailCandidateAhead(source: string, position: number, index
 
 /** GFM 扩展自动链接：裸 URL、`www.` 与邮箱。 */
 export const autolink: InlineExtension = {
+  fastAppendSafe: true,
   candidateTriggers: 'hwHW@',
   checkCandidate(source, position, index) {
     return checkAutolinkCandidate(source, position, index)

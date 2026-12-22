@@ -14,6 +14,9 @@ const CHAR_TILDE = 126
  * 只接受恰好两个波浪线组成的定界符；未闭合或开启/闭合侧贴空白时按字面文本处理。
  */
 export const strikethrough: InlineExtension = {
+  triggers: '~',
+  fastAppendSafe: true,
+  reuseOpeners: '~',
   matchTriggers: '~',
   match(source, index, context, closed) {
     if (source.charCodeAt(index) !== CHAR_TILDE) return null

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   createMarkdownEngine,
   createMarkdownRenderer,
+  gfm,
   parseMarkdown,
   type ListItemNode,
   type ListNode,
@@ -10,7 +11,6 @@ import {
   type TableNode,
   type TableRowNode,
 } from '../src/index'
-import { gfm } from '../src/gfm'
 import { checkAutolinkCandidate } from '../src/gfm/autolink'
 import { createContext, parseBlocks, parseInline } from '../src/parser'
 
@@ -401,6 +401,41 @@ describe('GFM 自动链接候选扫描', () => {
     expectSameCandidates('@')
     expectSameCandidates('~')
     expectSameCandidates('.')
+  })
+})
+
+describe('GFM 按需子特性开关', () => {
+  const sample = '| a |\n| - |\n| 1 |\n\n- [x] done\n\n~~del~~ https://example.com\n'
+
+  it('gfm(options) 可单独关闭任意子特性', () => {
+    const noAutolink = parseMarkdown(sample, { extensions: [gfm({ autolink: false })] })
+    const serialized = JSON.stringify(noAutolink)
+    expect(serialized).toContain('"table"')
+    expect(serialized).toContain('"checked":true')
+    expect(serialized).toContain('"strikethrough"')
+    expect(serialized).not.toContain('"autolink"')
+
+    const noStrike = parseMarkdown(sample, { extensions: [gfm({ strikethrough: false })] })
+    const noStrikeStr = JSON.stringify(noStrike)
+    expect(noStrikeStr).not.toContain('"strikethrough"')
+    expect(noStrikeStr).toContain('"autolink"')
+
+    const noTableNoTask = parseMarkdown(sample, {
+      extensions: [gfm({ table: false, taskList: false })],
+    })
+    const noTableNoTaskStr = JSON.stringify(noTableNoTask)
+    expect(noTableNoTaskStr).not.toContain('"table"')
+    expect(noTableNoTaskStr).toContain('"checked":null')
+  })
+
+  it('关闭部分子特性后流式与全量结果一致', () => {
+    const onlyTableAndStrike = [gfm({ autolink: false, taskList: false })]
+    const engine = createMarkdownEngine({ extensions: onlyTableAndStrike })
+    for (const ch of sample) engine.write(ch)
+    engine.end()
+    expect(normalize(engine.nodes)).toEqual(
+      normalize(parseMarkdown(sample, { extensions: onlyTableAndStrike })),
+    )
   })
 })
 

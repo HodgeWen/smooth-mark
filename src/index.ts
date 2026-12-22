@@ -17,6 +17,7 @@ export type {
   StreamCoalescerOptions,
 } from './coalescer'
 export { gfm } from './gfm'
+export type { GfmOptions } from './gfm'
 export { math } from './math'
 export type { MathOptions } from './math'
 export { html } from './html'
