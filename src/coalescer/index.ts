@@ -23,7 +23,12 @@ const INTERVAL_HYSTERESIS_MS = 0.5
 type CoalescerPatch = Partial<
   Pick<
     StreamCoalescerOptions,
-    'mode' | 'intervalMs' | 'minIntervalMs' | 'maxIntervalMs' | 'maxCharsPerFlush'
+    | 'mode'
+    | 'intervalMs'
+    | 'minIntervalMs'
+    | 'maxIntervalMs'
+    | 'highThroughputCps'
+    | 'maxCharsPerFlush'
   >
 >
 
@@ -59,7 +64,7 @@ export function createStreamCoalescer(options: StreamCoalescerOptions): StreamCo
   let intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS
   let minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS
   let maxIntervalMs = options.maxIntervalMs ?? DEFAULT_MAX_INTERVAL_MS
-  const highThroughputCps = options.highThroughputCps ?? DEFAULT_HIGH_THROUGHPUT_CPS
+  let highThroughputCps = options.highThroughputCps ?? DEFAULT_HIGH_THROUGHPUT_CPS
   let maxCharsPerFlush = options.maxCharsPerFlush ?? DEFAULT_MAX_CHARS_PER_FLUSH
 
   let pending: string[] = []
@@ -327,11 +332,13 @@ export function createStreamCoalescer(options: StreamCoalescerOptions): StreamCo
     const adaptiveRangeChanged =
       (patch.mode !== undefined && patch.mode !== previousMode) ||
       patch.minIntervalMs !== undefined ||
-      patch.maxIntervalMs !== undefined
+      patch.maxIntervalMs !== undefined ||
+      patch.highThroughputCps !== undefined
     if (patch.mode !== undefined) mode = patch.mode
     if (patch.intervalMs !== undefined) intervalMs = patch.intervalMs
     if (patch.minIntervalMs !== undefined) minIntervalMs = patch.minIntervalMs
     if (patch.maxIntervalMs !== undefined) maxIntervalMs = patch.maxIntervalMs
+    if (patch.highThroughputCps !== undefined) highThroughputCps = patch.highThroughputCps
     if (patch.maxCharsPerFlush !== undefined) maxCharsPerFlush = patch.maxCharsPerFlush
 
     if (mode === 'adaptive') {

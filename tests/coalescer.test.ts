@@ -797,4 +797,33 @@ describe('createStreamCoalescer', () => {
     expect(flushes[2]).toEqual({ chunk: 'ij', reason: 'manual' })
     expect(flushes.map((item) => item.chunk).join('')).toBe('abcdefghij')
   })
+
+  it('configure 支持热更新 highThroughputCps 并重新计算自适应间隔', () => {
+    const clock = createFakeClock()
+    const coalescer = createStreamCoalescer({
+      mode: 'adaptive',
+      minIntervalMs: 16,
+      maxIntervalMs: 60,
+      highThroughputCps: 2000,
+      schedule: clock.schedule,
+      cancel: clock.cancel,
+      now: clock.now,
+      onFlush() {},
+    })
+
+    coalescer.push('a'.repeat(100))
+    clock.advance(100)
+    coalescer.push('b'.repeat(100))
+    // 吞吐约 1000 cps，低于 2000 * 0.6 = 1200，维持 minIntervalMs
+    expect(coalescer.stats.currentIntervalMs).toBe(16)
+
+    // 下调阈值至 500 cps：EWMA 约 393 cps 落在 [300, 500] 插值区间内
+    coalescer.configure({ highThroughputCps: 500 })
+    expect(coalescer.stats.currentIntervalMs).toBeGreaterThan(16)
+    expect(coalescer.stats.currentIntervalMs).toBeLessThan(60)
+
+    // 继续下调阈值至 300 cps，低于当前 EWMA 吞吐，直接升档至 maxIntervalMs
+    coalescer.configure({ highThroughputCps: 300 })
+    expect(coalescer.stats.currentIntervalMs).toBe(60)
+  })
 })

@@ -9,13 +9,7 @@ export type {
   StreamTokenType,
 } from './event-stream'
 export { createStreamCoalescer } from './coalescer'
-export type {
-  CoalesceMode,
-  CoalescerStats,
-  FlushReason,
-  StreamCoalescer,
-  StreamCoalescerOptions,
-} from './coalescer'
+export type { FlushReason, StreamCoalescer, StreamCoalescerOptions } from './coalescer'
 export { gfm } from './gfm'
 export type { GfmOptions } from './gfm'
 export { math } from './math'
