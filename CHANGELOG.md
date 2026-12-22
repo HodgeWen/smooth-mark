@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (2026-12-22)
+
+### 修复
+
+- 修正 npm 包名与 GitHub 仓库名误拼写为 `smoth-mark` 的问题，统一更正为 `smooth-mark`：安装由 `npm install smoth-mark` 改为 `npm install smooth-mark`，导入由 `from 'smoth-mark'` 改为 `from 'smooth-mark'`，旧包 `smoth-mark` 已弃用。
+
 ## 0.1.0 (2026-12-22)
 
 ### 新增
