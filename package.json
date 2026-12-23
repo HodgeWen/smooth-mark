@@ -34,6 +34,7 @@
   "devDependencies": {
     "@types/commonmark": "^0.27.10",
     "commonmark": "^0.31.2",
+    "stream-markdown-parser": "^1.2.39",
     "streaming-markdown": "^0.2.15",
     "typescript": "^7.0.2",
     "vite-plus": "^1.9.0"

@@ -2,19 +2,33 @@
  * smooth-mark 统一性能基准（单库独立子进程顺序执行 + 任务间冷却）。
  *
  * 用法：
- *   bun benchmarks/index.ts [--only=oneshot,stream,reparse,long-block,freeze,render]
+ *   bun benchmarks/index.ts [--only=oneshot,stream,markstream,reparse,long-block,freeze,render]
  *                           [--sizes=10,50] [--cooldown=120]
  */
 import * as os from 'node:os'
 import { freezeScenarios, longBlockScenarios } from './documents'
-import type { BenchCase, FreezeOutput, RenderCacheOutput, TimingOutput } from './runner'
+import type {
+  BenchCase,
+  FreezeOutput,
+  MarkstreamStreamOutput,
+  RenderCacheOutput,
+  TimingOutput,
+} from './runner'
 import { formatDuration, formatSpeedup } from './timing'
 
-type TrackName = 'oneshot' | 'stream' | 'reparse' | 'long-block' | 'freeze' | 'render'
+type TrackName =
+  | 'oneshot'
+  | 'stream'
+  | 'markstream'
+  | 'reparse'
+  | 'long-block'
+  | 'freeze'
+  | 'render'
 
 const ALL_TRACKS: readonly TrackName[] = [
   'oneshot',
   'stream',
+  'markstream',
   'reparse',
   'long-block',
   'freeze',
@@ -39,7 +53,7 @@ function parseCli(): CliOptions {
       console.log(
         [
           '用法：bun benchmarks/index.ts [选项]',
-          '  --only=<list>      赛道筛选：oneshot,stream,reparse,long-block,freeze,render',
+          '  --only=<list>      赛道筛选：oneshot,stream,markstream,reparse,long-block,freeze,render',
           '  --sizes=<list>     文档规模（KB），默认 10,50',
           '  --cooldown=<ms>    子进程间冷却时间（ms），默认 120',
         ].join('\n'),
@@ -278,11 +292,124 @@ async function runStreamTrack(
   return { passed, engine10Kb }
 }
 
+async function runMarkstreamTrack(
+  sizesKb: readonly number[],
+  cooldownMs: number,
+): Promise<boolean> {
+  console.log('\n## 3. vs markstream-vue（stream-markdown-parser 框架无关解析内核）')
+  let passed = true
+
+  console.log('\n### 3.1 全量解析')
+  const oneshotRows: string[][] = []
+  for (const sizeKb of sizesKb) {
+    const sizeBytes = sizeKb * 1024
+    const smooth = await runIsolated<TimingOutput>(
+      { kind: 'markstream-oneshot', sizeBytes, lib: 'smooth-mark' },
+      cooldownMs,
+    )
+    const ms = await runIsolated<TimingOutput>(
+      { kind: 'markstream-oneshot', sizeBytes, lib: 'markstream' },
+      cooldownMs,
+    )
+    const ok = smooth.medianMs < ms.medianMs
+    passed = passed && ok
+    oneshotRows.push([
+      `${sizeKb} KB`,
+      formatDuration(smooth.medianMs),
+      formatDuration(ms.medianMs),
+      ratioText(ms.medianMs, smooth.medianMs),
+      mark(ok),
+    ])
+  }
+  printTable(
+    ['规模', 'smooth-mark（全扩展）', 'markstream-vue parser', '领先倍率', '判定'],
+    oneshotRows,
+    ['left', 'right', 'right', 'right', 'left'],
+  )
+
+  console.log('\n### 3.2 流式追加（逐片 write + end/final）')
+  const patterns = [
+    { id: 'fixed-16' as const, label: '16 字符' },
+    { id: 'cycle' as const, label: '不定长 61–233' },
+    { id: 'equal-120' as const, label: '120 等分' },
+  ]
+  const streamRows: string[][] = []
+  const latencyRows: string[][] = []
+  for (const sizeKb of sizesKb) {
+    const sizeBytes = sizeKb * 1024
+    for (const pattern of patterns) {
+      const smooth = await runIsolated<MarkstreamStreamOutput>(
+        {
+          kind: 'markstream-stream',
+          sizeBytes,
+          chunkPattern: pattern.id,
+          lib: 'smooth-engine',
+        },
+        cooldownMs,
+      )
+      const ms = await runIsolated<MarkstreamStreamOutput>(
+        {
+          kind: 'markstream-stream',
+          sizeBytes,
+          chunkPattern: pattern.id,
+          lib: 'markstream',
+        },
+        cooldownMs,
+      )
+      const ok = smooth.medianMs < ms.medianMs
+      passed = passed && ok
+      streamRows.push([
+        `${sizeKb} KB`,
+        pattern.label,
+        formatDuration(smooth.medianMs),
+        formatDuration(ms.medianMs),
+        ratioText(ms.medianMs, smooth.medianMs),
+        String(smooth.chunks),
+        mark(ok),
+      ])
+      latencyRows.push([
+        `${sizeKb} KB · ${pattern.label}`,
+        formatDuration(smooth.chunkP50Ms),
+        formatDuration(smooth.chunkP95Ms),
+        formatDuration(smooth.chunkMaxMs),
+        formatDuration(smooth.finalFlushMs),
+        formatDuration(ms.chunkP50Ms),
+        formatDuration(ms.chunkP95Ms),
+        formatDuration(ms.chunkMaxMs),
+        formatDuration(ms.finalFlushMs),
+      ])
+    }
+  }
+  printTable(
+    ['规模', '分片方式', 'smooth-engine', 'markstream-vue parser', '领先倍率', '片数', '判定'],
+    streamRows,
+    ['left', 'left', 'right', 'right', 'right', 'right', 'left'],
+  )
+
+  console.log('\n### 3.3 单片写入延迟（预热后逐片计时）')
+  printTable(
+    [
+      '规模 · 分片',
+      'smooth p50',
+      'smooth p95',
+      'smooth max',
+      'smooth final',
+      'ms p50',
+      'ms p95',
+      'ms max',
+      'ms final',
+    ],
+    latencyRows,
+    ['left', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'right'],
+  )
+  return passed
+}
+
 async function runReparseTrack(
   engine10Kb: Map<number, number>,
   cooldownMs: number,
 ): Promise<boolean> {
-  console.log('\n## 3. 增量引擎 vs commonmark 逐片重解析（10 KB，门禁 ≥10×）')
+  console.log('\n## 4. 增量引擎 vs commonmark 逐片重解析（10 KB，门禁 ≥10×）')
   const rows: string[][] = []
   let passed = true
 
@@ -321,7 +448,7 @@ async function runReparseTrack(
 }
 
 async function runLongBlockTrack(cooldownMs: number): Promise<boolean> {
-  console.log('\n## 4. 长活跃块线性度（16 字符分片，N → 2N，增长比门禁 ≤3×）')
+  console.log('\n## 5. 长活跃块线性度（16 字符分片，N → 2N，增长比门禁 ≤3×）')
   const rows: string[][] = []
   let passed = true
 
@@ -405,7 +532,7 @@ async function runComplexityTrack(
   runRender: boolean,
   cooldownMs: number,
 ): Promise<boolean> {
-  console.log('\n## 5. 冻结复杂度 & 渲染缓存（小规模 → 大规模，重算/调用恒定且耗时比 ≤3×）')
+  console.log('\n## 6. 冻结复杂度 & 渲染缓存（小规模 → 大规模，重算/调用恒定且耗时比 ≤3×）')
   const rows: string[][] = []
   let passed = true
 
@@ -474,6 +601,10 @@ async function main(): Promise<void> {
     const res = await runStreamTrack(options.sizesKb, options.cooldownMs)
     engine10Kb = res.engine10Kb
     summary.push({ label: '流式 vs streaming-markdown', ok: res.passed })
+  }
+  if (options.tracks.has('markstream')) {
+    const ok = await runMarkstreamTrack(options.sizesKb, options.cooldownMs)
+    summary.push({ label: 'vs markstream-vue', ok })
   }
   if (options.tracks.has('reparse')) {
     const ok = await runReparseTrack(engine10Kb, options.cooldownMs)

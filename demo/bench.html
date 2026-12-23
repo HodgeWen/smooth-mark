@@ -222,6 +222,32 @@
           </div>
           <div id="reparse-result" class="table-wrap"></div>
         </section>
+
+        <section class="bench-block">
+          <div class="bench-block-head">
+            <h2>4. 全量解析 vs markstream-vue</h2>
+            <span class="muted">stream-markdown-parser：markstream-vue 2.0 的框架无关解析内核</span>
+          </div>
+          <div id="markstream-one-shot-result" class="table-wrap"></div>
+        </section>
+
+        <section class="bench-block">
+          <div class="bench-block-head">
+            <h2>5. 流式解析 vs markstream-vue</h2>
+            <span class="muted"
+              >16 字符 / 不定长 61–233 / 120 等分，逐片重建节点树对比增量引擎</span
+            >
+          </div>
+          <div id="markstream-stream-result" class="table-wrap"></div>
+        </section>
+
+        <section class="bench-block">
+          <div class="bench-block-head">
+            <h2>6. 单片写入延迟 vs markstream-vue</h2>
+            <span class="muted">预热后逐片计时：p50 / p95 / max 与 final flush</span>
+          </div>
+          <div id="markstream-latency-result" class="table-wrap"></div>
+        </section>
       </section>
     </main>
 

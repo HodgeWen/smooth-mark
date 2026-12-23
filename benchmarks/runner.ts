@@ -5,6 +5,9 @@ import { median, now, percentile } from './timing'
 export type OneshotLib = 'smooth-mark' | 'commonmark'
 export type StreamLib = 'smooth-mark' | 'streaming-markdown' | 'smooth-engine'
 export type LongBlockLib = 'smooth-stream' | 'smooth-engine' | 'streaming-markdown'
+export type MarkstreamOneshotLib = 'smooth-mark' | 'markstream'
+export type MarkstreamStreamLib = 'smooth-engine' | 'markstream'
+export type MarkstreamChunkPattern = 'fixed-16' | 'cycle' | 'equal-120'
 
 export type BenchCase =
   | {
@@ -38,11 +41,30 @@ export type BenchCase =
   | {
       readonly kind: 'render-cache'
     }
+  | {
+      readonly kind: 'markstream-oneshot'
+      readonly sizeBytes: number
+      readonly lib: MarkstreamOneshotLib
+    }
+  | {
+      readonly kind: 'markstream-stream'
+      readonly sizeBytes: number
+      readonly chunkPattern: MarkstreamChunkPattern
+      readonly lib: MarkstreamStreamLib
+    }
 
 export interface TimingOutput {
   readonly medianMs: number
   readonly p95Ms: number
   readonly maxChunkMs?: number
+}
+
+export interface MarkstreamStreamOutput extends TimingOutput {
+  readonly chunks: number
+  readonly chunkP50Ms: number
+  readonly chunkP95Ms: number
+  readonly chunkMaxMs: number
+  readonly finalFlushMs: number
 }
 
 export interface FreezeOutput {
@@ -67,6 +89,9 @@ interface SteadyOptions {
   readonly windowSize?: number
   readonly tolerance?: number
   readonly iterations?: number
+  readonly minRounds?: number
+  /** 按预热后的典型单次耗时限制采样轮数，避免慢库在大文档上把基准拖到分钟级。 */
+  readonly maxMeasureMs?: number
 }
 
 const ONESHOT_STEADY: SteadyOptions = {
@@ -90,6 +115,19 @@ const LONG_BLOCK_STEADY: SteadyOptions = {
   rounds: 11,
 }
 
+const MARKSTREAM_STREAM_STEADY: SteadyOptions = {
+  minWarmMs: 80,
+  maxWarmMs: 600,
+  minWarmRuns: 8,
+  windowSize: 4,
+  tolerance: 0.08,
+  rounds: 9,
+  minRounds: 3,
+  maxMeasureMs: 2000,
+}
+
+const MARKSTREAM_CHUNK_CYCLE = [97, 211, 73, 149, 127, 181, 61, 233] as const
+
 const smoothNoop = { open() {}, close() {}, text() {}, attr() {} }
 const smdNoop = {
   data: undefined,
@@ -101,8 +139,12 @@ const smdNoop = {
 
 let blackhole = 0
 
-/** 单任务自适应预热至稳态后连续采样（独立子进程，独占 CPU 与堆）。 */
-function measureSteady(run: () => void, options: SteadyOptions): TimingOutput {
+/** 单任务自适应预热至稳态后连续采样（独立子进程，独占 CPU 与堆）；prepare 在每个采样轮计时前执行。 */
+function measureSteady(
+  run: (prepared?: unknown) => void,
+  options: SteadyOptions,
+  prepare?: () => unknown,
+): TimingOutput {
   const windowSize = options.windowSize ?? 10
   const tolerance = options.tolerance ?? 0.05
   const iterations = options.iterations ?? 1
@@ -110,8 +152,9 @@ function measureSteady(run: () => void, options: SteadyOptions): TimingOutput {
   const warmStart = now()
 
   while (true) {
+    const prepared = prepare?.()
     const start = now()
-    run()
+    run(prepared)
     history.push((now() - start) / iterations)
     const elapsed = now() - warmStart
     if (elapsed >= options.maxWarmMs) break
@@ -125,10 +168,20 @@ function measureSteady(run: () => void, options: SteadyOptions): TimingOutput {
     }
   }
 
+  let rounds = options.rounds
+  if (options.maxMeasureMs !== undefined) {
+    const typical = median(history.slice(-windowSize))
+    if (typical > 0) {
+      const allowed = Math.floor(options.maxMeasureMs / typical)
+      rounds = Math.max(options.minRounds ?? 3, Math.min(options.rounds, allowed))
+    }
+  }
+
   const samples: number[] = []
-  for (let round = 0; round < options.rounds; round++) {
+  for (let round = 0; round < rounds; round++) {
+    const prepared = prepare?.()
     const start = now()
-    run()
+    run(prepared)
     samples.push((now() - start) / iterations)
   }
   const sorted = [...samples].sort((left, right) => left - right)
@@ -242,6 +295,160 @@ async function runStreamCase(spec: Extract<BenchCase, { kind: 'stream' }>): Prom
     smd.parser_end(parser)
     blackhole += renderer.getHtml().length
   }, STREAM_STEADY)
+}
+
+function createMarkstreamChunks(text: string, pattern: MarkstreamChunkPattern): string[] {
+  const chunks: string[] = []
+  if (pattern === 'fixed-16') {
+    for (let offset = 0; offset < text.length; offset += 16) {
+      chunks.push(text.slice(offset, offset + 16))
+    }
+    return chunks
+  }
+  if (pattern === 'equal-120') {
+    const size = Math.max(1, Math.ceil(text.length / 120))
+    for (let offset = 0; offset < text.length; offset += size) {
+      chunks.push(text.slice(offset, offset + size))
+    }
+    return chunks
+  }
+  let offset = 0
+  let planIndex = 0
+  while (offset < text.length) {
+    const size = MARKSTREAM_CHUNK_CYCLE[planIndex % MARKSTREAM_CHUNK_CYCLE.length]!
+    chunks.push(text.slice(offset, offset + size))
+    offset += size
+    planIndex++
+  }
+  return chunks
+}
+
+async function runMarkstreamOneshotCase(
+  spec: Extract<BenchCase, { kind: 'markstream-oneshot' }>,
+): Promise<TimingOutput> {
+  const doc = createBenchmarkDocument(spec.sizeBytes)
+  const text = doc.text
+  if (spec.lib === 'smooth-mark') {
+    const { container, gfm, html, math, parseMarkdown } = await import('../src/index')
+    const extensions = [gfm(), math(), html(), container()]
+    return measureSteady(
+      () => {
+        blackhole += parseMarkdown(text, { extensions }).length
+      },
+      { ...ONESHOT_STEADY, iterations: 1 },
+    )
+  }
+
+  const { getMarkdown, parseMarkdownToStructure } = await import('stream-markdown-parser')
+  return measureSteady(
+    (prepared) => {
+      blackhole += parseMarkdownToStructure(text, prepared as ReturnType<typeof getMarkdown>, {
+        final: true,
+        streamParse: true,
+      }).length
+    },
+    { ...ONESHOT_STEADY, iterations: 1 },
+    () => getMarkdown('bench-markstream-oneshot'),
+  )
+}
+
+interface StreamSession {
+  write(chunk: string): void
+  end(): void
+}
+
+/** 同时产出稳态总耗时与一次预热后逐片写入延迟分布。 */
+function measureStreamWithLatency(
+  createSession: () => StreamSession,
+  chunks: readonly string[],
+  options: SteadyOptions,
+): MarkstreamStreamOutput {
+  const total = measureSteady(
+    (prepared) => {
+      const session = prepared as StreamSession
+      for (const chunk of chunks) session.write(chunk)
+      session.end()
+    },
+    { ...options, iterations: 1 },
+    createSession,
+  )
+
+  const session = createSession()
+  const latencies: number[] = []
+  for (const chunk of chunks) {
+    const start = now()
+    session.write(chunk)
+    latencies.push(now() - start)
+  }
+  const finalStart = now()
+  session.end()
+  const finalFlushMs = now() - finalStart
+  const sortedLatencies = [...latencies].sort((left, right) => left - right)
+  return {
+    medianMs: total.medianMs,
+    p95Ms: total.p95Ms,
+    chunks: chunks.length,
+    chunkP50Ms: median(latencies),
+    chunkP95Ms: percentile(sortedLatencies, 0.95),
+    chunkMaxMs: sortedLatencies[sortedLatencies.length - 1] ?? 0,
+    finalFlushMs,
+  }
+}
+
+async function runMarkstreamStreamCase(
+  spec: Extract<BenchCase, { kind: 'markstream-stream' }>,
+): Promise<MarkstreamStreamOutput> {
+  const doc = createBenchmarkDocument(spec.sizeBytes)
+  const chunks = createMarkstreamChunks(doc.text, spec.chunkPattern)
+
+  if (spec.lib === 'smooth-engine') {
+    const { container, createMarkdownEngine, gfm, html, math } = await import('../src/index')
+    const extensions = [gfm(), math(), html(), container()]
+    return measureStreamWithLatency(
+      () => {
+        const engine = createMarkdownEngine({ extensions })
+        return {
+          write(chunk) {
+            engine.write(chunk)
+          },
+          end() {
+            engine.end()
+            blackhole += engine.nodes.length
+          },
+        }
+      },
+      chunks,
+      STREAM_STEADY,
+    )
+  }
+
+  const { getMarkdown, parseMarkdownToStructure } = await import('stream-markdown-parser')
+  return measureStreamWithLatency(
+    () => {
+      const md = getMarkdown('bench-markstream-stream')
+      let current = ''
+      return {
+        write(chunk) {
+          current += chunk
+          const nodes = parseMarkdownToStructure(current, md, {
+            final: false,
+            streamParse: true,
+            reuseStableTopLevelNodes: true,
+          })
+          blackhole += nodes.length & 1
+        },
+        end() {
+          const nodes = parseMarkdownToStructure(current, md, {
+            final: true,
+            streamParse: true,
+          })
+          blackhole += nodes.length
+        },
+      }
+    },
+    chunks,
+    MARKSTREAM_STREAM_STEADY,
+  )
 }
 
 async function runReparseCase(
@@ -444,6 +651,12 @@ async function main(): Promise<void> {
       break
     case 'render-cache':
       data = await runRenderCacheCase()
+      break
+    case 'markstream-oneshot':
+      data = await runMarkstreamOneshotCase(spec)
+      break
+    case 'markstream-stream':
+      data = await runMarkstreamStreamCase(spec)
       break
   }
   if (blackhole < 0) console.error(blackhole)

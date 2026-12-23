@@ -27,7 +27,7 @@
 | 语言 / runtime | TypeScript 7.x（ES2022+） | 零外部与平台依赖，纯 ESM；现代浏览器、Node 20+、Bun、Edge 通用 |
 | 构建 / 包管理 | Bun + Vite+（`vite-plus` / `vp pack`） | 包管理采用 Bun；库构建基于内置 tsdown，单入口输出未预压缩 ESM 与 `.d.ts` |
 | 单元测试 | Vite+（`vp test` / `vite-plus/test`） | Vitest 收集 `tests/**/*.test.ts` |
-| 性能基准 | Bun | `bun run bench` 通过 `benchmarks/index.ts` 与 `benchmarks/runner.ts` 按单库独立子进程顺序执行（任务间冷却，独占 CPU 与堆），覆盖全量 vs `commonmark`、流式 vs `streaming-markdown`、长活跃块线性度、冻结复杂度与渲染缓存，并输出对齐汇总表。版本回归对照单独使用 `benchmarks/compare.ts` |
+| 性能基准 | Bun | `bun run bench` 通过 `benchmarks/index.ts` 与 `benchmarks/runner.ts` 按单库独立子进程顺序执行（任务间冷却，独占 CPU 与堆），覆盖全量 vs `commonmark`、流式 vs `streaming-markdown`、vs `markstream-vue` 解析内核 `stream-markdown-parser`（全量、16 字符/不定长/120 等分流式与单片写入延迟）、长活跃块线性度、冻结复杂度与渲染缓存，并输出对齐汇总表。版本回归对照单独使用 `benchmarks/compare.ts` |
 | 代码质量 | Vite+（`vp check` / `vp lint` / `vp fmt`） | 一站式集成 Oxlint、Oxfmt 与类型检查，统一配置于 `vite.config.ts` |
 
 ## 未决

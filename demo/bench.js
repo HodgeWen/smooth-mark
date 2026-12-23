@@ -55,6 +55,9 @@ function initSteadyBenchmark(onBeforeStart) {
   const oneShotEl = $('one-shot-result')
   const streamEl = $('stream-result')
   const reparseEl = $('reparse-result')
+  const markstreamOneShotEl = $('markstream-one-shot-result')
+  const markstreamStreamEl = $('markstream-stream-result')
+  const markstreamLatencyEl = $('markstream-latency-result')
   const docMetaEl = $('steady-doc-meta')
 
   let activeWorker = null
@@ -81,6 +84,39 @@ function initSteadyBenchmark(onBeforeStart) {
         engine: null,
         cm: null,
       })),
+      markstreamOneShot: {
+        smooth: null,
+        ms: null,
+      },
+      markstreamStream: [
+        {
+          pattern: 'fixed-16',
+          label: '16 字符',
+          chunks: null,
+          smooth: null,
+          ms: null,
+          smoothLatency: null,
+          msLatency: null,
+        },
+        {
+          pattern: 'cycle',
+          label: '不定长 61–233',
+          chunks: null,
+          smooth: null,
+          ms: null,
+          smoothLatency: null,
+          msLatency: null,
+        },
+        {
+          pattern: 'equal-120',
+          label: '120 等分',
+          chunks: null,
+          smooth: null,
+          ms: null,
+          smoothLatency: null,
+          msLatency: null,
+        },
+      ],
     }
   }
 
@@ -179,9 +215,103 @@ function initSteadyBenchmark(onBeforeStart) {
         <tbody>${reparseRows}</tbody>
       </table>
     `
+
+    markstreamOneShotEl.innerHTML = `
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>口径</th>
+            <th class="num">smooth-mark（全扩展）</th>
+            <th class="num">markstream-vue parser</th>
+            <th class="num">对比</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>纯核心解析</td>
+            <td class="num is-accent">${fmtCell(state.markstreamOneShot.smooth)}</td>
+            <td class="num">${fmtCell(state.markstreamOneShot.ms)}</td>
+            <td class="num">${ratioBadge(
+              typeof state.markstreamOneShot.ms === 'number' ? state.markstreamOneShot.ms : null,
+              typeof state.markstreamOneShot.smooth === 'number'
+                ? state.markstreamOneShot.smooth
+                : null,
+            )}</td>
+          </tr>
+        </tbody>
+      </table>
+    `
+
+    const markstreamStreamRows = state.markstreamStream
+      .map((row) => {
+        const smoothNum = typeof row.smooth === 'number' ? row.smooth : null
+        const msNum = typeof row.ms === 'number' ? row.ms : null
+        return `
+          <tr>
+            <td>${escapeHtml(row.label)}</td>
+            <td class="num">${row.chunks ?? '<span class="muted">—</span>'}</td>
+            <td class="num is-accent">${fmtCell(row.smooth)}</td>
+            <td class="num">${fmtCell(row.ms)}</td>
+            <td class="num">${ratioBadge(msNum, smoothNum)}</td>
+          </tr>
+        `
+      })
+      .join('')
+    markstreamStreamEl.innerHTML = `
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>分片方式</th>
+            <th class="num">片数</th>
+            <th class="num">smooth-engine</th>
+            <th class="num">markstream-vue parser</th>
+            <th class="num">对比</th>
+          </tr>
+        </thead>
+        <tbody>${markstreamStreamRows}</tbody>
+      </table>
+    `
+
+    const latencyCell = (latency, key) =>
+      fmtCell(latency && typeof latency[key] === 'number' ? latency[key] : null)
+    const markstreamLatencyRows = state.markstreamStream
+      .map(
+        (row) => `
+          <tr>
+            <td>${escapeHtml(row.label)}</td>
+            <td class="num is-accent">${latencyCell(row.smoothLatency, 'chunkP50Ms')}</td>
+            <td class="num is-accent">${latencyCell(row.smoothLatency, 'chunkP95Ms')}</td>
+            <td class="num is-accent">${latencyCell(row.smoothLatency, 'chunkMaxMs')}</td>
+            <td class="num is-accent">${latencyCell(row.smoothLatency, 'finalFlushMs')}</td>
+            <td class="num">${latencyCell(row.msLatency, 'chunkP50Ms')}</td>
+            <td class="num">${latencyCell(row.msLatency, 'chunkP95Ms')}</td>
+            <td class="num">${latencyCell(row.msLatency, 'chunkMaxMs')}</td>
+            <td class="num">${latencyCell(row.msLatency, 'finalFlushMs')}</td>
+          </tr>
+        `,
+      )
+      .join('')
+    markstreamLatencyEl.innerHTML = `
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>分片方式</th>
+            <th class="num">smooth p50</th>
+            <th class="num">smooth p95</th>
+            <th class="num">smooth max</th>
+            <th class="num">smooth final</th>
+            <th class="num">ms p50</th>
+            <th class="num">ms p95</th>
+            <th class="num">ms max</th>
+            <th class="num">ms final</th>
+          </tr>
+        </thead>
+        <tbody>${markstreamLatencyRows}</tbody>
+      </table>
+    `
   }
 
-  function runInFreshWorker(task, token) {
+  function runInFreshWorker(task, token, fullPayload = false) {
     return new Promise((resolve, reject) => {
       if (token !== runToken) {
         reject(new Error('cancelled'))
@@ -198,7 +328,7 @@ function initSteadyBenchmark(onBeforeStart) {
         }
         const payload = event.data
         if (!payload?.ok) reject(new Error(payload?.message || 'Worker 执行失败'))
-        else resolve(payload.medianMs)
+        else resolve(fullPayload ? payload : payload.medianMs)
       }
       worker.onerror = (event) => {
         worker.terminate()
@@ -422,6 +552,75 @@ function initSteadyBenchmark(onBeforeStart) {
             { kind: 'reparse', sizeBytes: 10240, chunkSize: row.chunkSize },
             token,
           )
+        },
+      })
+    }
+
+    steps.push({
+      label: 'markstream 对比 · 全量解析 · smooth-mark',
+      markRunning: () => {
+        state.markstreamOneShot.smooth = 'running'
+      },
+      run: async () => {
+        state.markstreamOneShot.smooth = await runInFreshWorker(
+          { kind: 'markstream-oneshot', sizeBytes, lib: 'smooth-mark' },
+          token,
+        )
+      },
+    })
+    steps.push({
+      label: 'markstream 对比 · 全量解析 · markstream-vue parser',
+      markRunning: () => {
+        state.markstreamOneShot.ms = 'running'
+      },
+      run: async () => {
+        state.markstreamOneShot.ms = await runInFreshWorker(
+          { kind: 'markstream-oneshot', sizeBytes, lib: 'markstream' },
+          token,
+        )
+      },
+    })
+    for (const row of state.markstreamStream) {
+      steps.push({
+        label: `markstream 对比 · 流式 ${row.label} · smooth-engine`,
+        markRunning: () => {
+          row.smooth = 'running'
+        },
+        run: async () => {
+          const payload = await runInFreshWorker(
+            {
+              kind: 'markstream-stream',
+              sizeBytes,
+              chunkPattern: row.pattern,
+              lib: 'smooth-engine',
+            },
+            token,
+            true,
+          )
+          row.chunks = payload.chunks
+          row.smoothLatency = payload
+          row.smooth = payload.medianMs
+        },
+      })
+      steps.push({
+        label: `markstream 对比 · 流式 ${row.label} · markstream-vue parser`,
+        markRunning: () => {
+          row.ms = 'running'
+        },
+        run: async () => {
+          const payload = await runInFreshWorker(
+            {
+              kind: 'markstream-stream',
+              sizeBytes,
+              chunkPattern: row.pattern,
+              lib: 'markstream',
+            },
+            token,
+            true,
+          )
+          row.chunks = payload.chunks
+          row.msLatency = payload
+          row.ms = payload.medianMs
         },
       })
     }
