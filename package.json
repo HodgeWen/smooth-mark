@@ -2,7 +2,32 @@
   "name": "smooth-mark",
   "version": "0.1.1",
   "description": "超轻量、零运行时依赖、框架无关的流式与全量 Markdown 解析及渲染分发引擎",
+  "keywords": [
+    "ast",
+    "commonmark",
+    "esm",
+    "framework-agnostic",
+    "gfm",
+    "incremental-parsing",
+    "latex",
+    "llm",
+    "markdown",
+    "markdown-ast",
+    "markdown-parser",
+    "markdown-renderer",
+    "streaming",
+    "streaming-parser",
+    "streaming-rendering",
+    "tree-shaking",
+    "typescript",
+    "zero-dependencies"
+  ],
+  "homepage": "https://github.com/HodgeWen/smooth-mark#readme",
+  "bugs": {
+    "url": "https://github.com/HodgeWen/smooth-mark/issues"
+  },
   "license": "MIT",
+  "author": "HodgeWen (https://github.com/HodgeWen)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/HodgeWen/smooth-mark.git"

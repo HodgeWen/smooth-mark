@@ -1,33 +1,49 @@
 # smooth-mark
 
-超轻量、零运行时依赖、框架无关的流式与全量 Markdown 解析及渲染分发引擎。
+[![npm version](https://img.shields.io/npm/v/smooth-mark.svg)](https://www.npmjs.com/package/smooth-mark)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-types%20included-3178c6.svg)](https://www.typescriptlang.org/)
+[![zero dependencies](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen.svg)](./package.json)
 
-- **双层流式架构**：
-  - `createMarkdownEngine`：增量 AST 引擎，只重算活跃尾块、闭合节点冻结并保留稳定 `id` / `version`，同步输出结构化 `patches` 与单调 `revision`，适合 React / Vue / Solid / Svelte 与增量 DOM 适配器。
-  - `createMarkdownStream`：底层零分配、单遍乐观 push 事件流，与 AST 引擎完全隔离，适合极致吞吐直出与零 AST 块级虚拟化。
-- **一次性全量解析**：`parseMarkdown` 无流式调度与对账开销，全部节点直接闭合。
-- **共享渲染分发器**：`createMarkdownRenderer` 统一承接流式与全量节点树渲染，支持单值分发、类型收窄、`fallback`、`combine`、按节点与版本缓存以及零中间数组 `renderToString`。
-- **平台无关合批调度器**：`createStreamCoalescer` 聚合高频小分片，支持 `adaptive` / `fixed` / `manual` 模式与 UTF-16 安全预算切片。
-- **按需可选语法与 Tree-shaking**：GFM（`gfm`）、LaTeX 数学（`math`）、原始 HTML（`html`）、自定义容器（`container`）均默认不启用，经 `"sideEffects": false` 由打包器自动移除未使用代码。
+English | [简体中文](./README.zh-CN.md)
 
-## 安装
+**smooth-mark** is a lightweight, zero-runtime-dependency, framework-agnostic **streaming Markdown parser and rendering dispatch engine** written in TypeScript. It incrementally parses appended Markdown into a node tree and emits structured patches, or pushes a zero-allocation token event stream in a single pass — while leaving rendering to a shared renderer dispatcher that you supply.
+
+It is built for **AI / LLM chat streaming UIs**, real-time Markdown previews, virtualized long documents, and one-shot Markdown parsing in browsers, Node.js 20+, Bun, and edge runtimes. There is no built-in HTML renderer and no coupling to DOM or UI frameworks: use it with React, Vue, Solid, Svelte, or vanilla DOM through the adapter you prefer.
+
+## Features
+
+- **Two streaming architectures**
+  - `createMarkdownEngine`: incremental **Markdown AST** engine. It re-parses only the active tail block, freezes closed blocks, keeps stable node `id` / `version` / `closed` state, and synchronously outputs structured `StreamPatch` items with a monotonically increasing `revision`. Ideal for React / Vue / Solid / Svelte and incremental DOM adapters.
+  - `createMarkdownStream`: low-level, zero-allocation, single-pass optimistic push **event stream**, fully isolated from the AST engine. Ideal for maximum-throughput direct output and zero-AST block-level virtualization.
+- **One-shot full parsing**: `parseMarkdown` has no streaming scheduling or reconciliation overhead; every node is returned already closed.
+- **Shared renderer dispatcher**: `createMarkdownRenderer` handles both streaming and full node trees with per-type dispatch, type narrowing, `fallback`, `combine`, cache keyed by node object and version, and zero-intermediate-array `renderToString`.
+- **Platform-agnostic stream coalescer**: `createStreamCoalescer` batches high-frequency small chunks with `adaptive` / `fixed` / `manual` modes, UTF-16-safe budget slicing, pause/resume, and runtime `configure`.
+- **Opt-in syntax extensions with tree-shaking**: GFM (`gfm`), LaTeX math (`math`), raw HTML (`html`), and custom block containers (`container`) are disabled by default and removed by bundlers when unused via `"sideEffects": false`.
+- **TypeScript-first, pure ESM**: bundled type declarations, zero runtime dependencies, no DOM/framework coupling. Works in browsers, Node.js 20+, Bun, and edge runtimes.
+
+## Installation
 
 ```bash
 bun add smooth-mark
-# 或
+# or
 npm install smooth-mark
+# or
+pnpm add smooth-mark
+# or
+yarn add smooth-mark
 ```
 
-## 快速上手
+## Quick Start
 
-### 1. 流式解析 + 共享渲染
+### 1. Streaming parsing with a shared renderer
 
 ```ts
 import { createMarkdownEngine, createMarkdownRenderer, gfm, math } from 'smooth-mark'
 
 const engine = createMarkdownEngine({
   extensions: [gfm(), math()],
-  inlineUnclosed: 'optimistic', // 防闪烁：未闭合行内语法提前补全
+  inlineUnclosed: 'optimistic', // avoid flicker while streaming unclosed inline syntax
 })
 
 const renderer = createMarkdownRenderer<string>({
@@ -49,36 +65,33 @@ console.log(renderer.renderToString(engine.nodes))
 // <h1>Hello <strong>world</strong></h1><p>Body</p>
 ```
 
-### 2. 一次性全量解析
+### 2. One-shot full parsing
 
 ```ts
-import { createMarkdownRenderer, gfm, parseMarkdown } from 'smooth-mark'
+import { gfm, parseMarkdown } from 'smooth-mark'
 
-const nodes = parseMarkdown('# Title\n\n~~old~~ **new**', {
+const nodes = parseMarkdown('# Title\n\nSome **bold** text', {
   extensions: [gfm({ autolink: false })],
 })
 
-const renderer = createMarkdownRenderer<string>({
-  renderer: { text: (node) => node.value },
-})
-
-console.log(renderer.render(nodes))
+console.log(nodes[0].type) // 'heading'
+console.log(nodes.length) // 2
 ```
 
-### 3. 消费增量补丁（`StreamPatch`）
+### 3. Consuming incremental patches (`StreamPatch`)
 
 ```ts
 import { createMarkdownEngine } from 'smooth-mark'
 
-const engine = createMarkdownEngine() // 不需要补丁时可传 trackPatches: false
+const engine = createMarkdownEngine() // pass trackPatches: false to skip patch recording
 
 engine.write('Hello')
 for (const patch of engine.patches) {
-  console.log(patch)
+  console.log(patch.op)
 }
 ```
 
-### 4. 零分配事件流（原生直出 / 极限吞吐）
+### 4. Zero-allocation event stream (direct output / maximum throughput)
 
 ```ts
 import { createMarkdownStream, StreamAttr, StreamToken } from 'smooth-mark'
@@ -99,10 +112,10 @@ const stream = createMarkdownStream({
 })
 
 stream.write('Hello [smooth-mark](https://example.com)')
-stream.end() // 闭合全部 token 并自动重置，可直接复用开始下一篇文档
+stream.end() // closes all open tokens and resets, ready to reuse for the next document
 ```
 
-### 5. 流式合批调度器
+### 5. Stream coalescer
 
 ```ts
 import { createMarkdownEngine, createStreamCoalescer } from 'smooth-mark'
@@ -123,6 +136,61 @@ coalescer.push('lo')
 coalescer.end()
 ```
 
-## 许可证
+Batch streamed chunks before feeding them to the engine to smooth out bursts from network or LLM token streams. Modes: `adaptive` adjusts the flush window from measured throughput, `fixed` flushes on a fixed interval, `manual` flushes only when you call `flush()` / `end()`.
 
-MIT
+### 6. Opt-in syntax extensions
+
+```ts
+import { createMarkdownEngine, container, gfm, html, math } from 'smooth-mark'
+
+const engine = createMarkdownEngine({
+  extensions: [
+    gfm({ table: true, taskList: true, strikethrough: true, autolink: true }),
+    math(), // $...$ / $$...$$ / \(...\) / \[...\]
+    html(), // raw CommonMark HTML blocks and inline HTML
+    container({ delimiter: ':::' }), // custom block containers: ::: name
+  ],
+})
+```
+
+| Extension         | Entry              | Syntax / options                                                                                                                               |
+| ----------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| GFM               | `gfm(options?)`    | Tables, task lists, strikethrough `~~text~~`, bare URL / email autolinks. Each sub-feature can be toggled individually; all default to `true`. |
+| LaTeX math        | `math(options?)`   | Inline `$...$` / `$$...$$` / `\(...\)` and block `$$...$$` / `\[...\]`. Pass `{ brackets: false }` to disable `\(...\)` and `\[...\]`.         |
+| Raw HTML          | `html()`           | CommonMark HTML block types and inline tags, comments, and declarations pass through untouched. Sanitization is left to the rendering layer.   |
+| Custom containers | `container(rule?)` | Custom block containers with configurable delimiter, name validation, and parameter extraction.                                                |
+
+## Core API
+
+| API                                   | Description                                                                                                                                                                                                                               |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createMarkdownEngine(options?)`      | Incremental streaming Markdown AST engine. Exposes `write(chunk)`, `end()`, `reset()`, `nodes`, `patches`, and `revision`. Options include `extensions`, `inlineUnclosed: 'literal' \| 'optimistic'`, `trackPatches`, and `decodeEntity`. |
+| `createMarkdownStream(handler)`       | Zero-allocation single-pass push token stream. Handler callbacks: `open`, `close`, `text`, optional `attr` and `block(phase, token, offset)`. Exposes `write`, `end`, and `reset`.                                                        |
+| `parseMarkdown(source, options?)`     | One-shot full parse returning all blocks with `closed: true`. Supports `extensions` and `decodeEntity`.                                                                                                                                   |
+| `createMarkdownRenderer<T>(options)`  | Shared renderer dispatcher. Options: `renderer`, `fallback`, `combine`, `cache`. Methods: `render(nodes)`, `renderNode(node)`, `renderToString(nodes)`, `invalidate()`.                                                                   |
+| `createStreamCoalescer(options)`      | Platform-agnostic chunk batching scheduler. Supports `adaptive` / `fixed` / `manual` modes, UTF-16-safe slicing, `pause` / `resume` / `end` / `reset`, and `configure`.                                                                   |
+| `gfm` / `math` / `html` / `container` | Opt-in parser extensions, passed through `extensions: [...]`.                                                                                                                                                                             |
+
+### Renderer model
+
+`createMarkdownRenderer<T>` maps each Markdown node type to a render function returning a single value `T` (string, VNode, DOM fragment, etc.). Missing handlers fall back to `fallback`; container nodes without a handler pass through children via `combine` (or automatic string concatenation). Results are cached per node object and `version` in a `WeakMap`, so unchanged nodes reuse previous results against both static arrays and an in-place updating `engine.nodes`.
+
+### Node model
+
+Nodes are typed block and inline nodes (`heading`, `paragraph`, `strong`, `emphasis`, `codeBlock`, `list`, `table`, `link`, `math`, `html`, `container`, and more). Streaming nodes expose a stable `id`, a monotonically increasing `version`, and `closed`. Closed blocks are frozen and untouched by later writes, which keeps incremental DOM updates and patches cheap.
+
+## Demos, Benchmarks & Development
+
+- `demo/` contains browser demos: an interactive streaming playground, a node gallery, and a live benchmark page. Run `bun run dev` to open them locally.
+- `benchmarks/` contains isolated benchmarks comparing full parsing vs `commonmark`, streaming vs `streaming-markdown`, and vs the `stream-markdown-parser` kernel, plus long-active-block linearity and freeze/render-cache costs. Run `bun run bench`.
+- `bun run test` runs the unit test suite; `bun run check` runs lint, format, and type checks; `bun run build` builds `dist/index.js` and `dist/index.d.ts`.
+
+## Compatibility
+
+- Runtime: modern browsers, Node.js 20+, Bun, and edge runtimes.
+- Output: pure ESM (`dist/index.js`) with bundled type declarations (`dist/index.d.ts`).
+- Zero runtime dependencies; `"sideEffects": false` for tree-shaking; all syntax extensions are opt-in.
+
+## License
+
+[MIT](./LICENSE)
